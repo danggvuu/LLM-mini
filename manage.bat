@@ -1,20 +1,22 @@
 @echo off
-:: ==============================================================================
-:: Google NotebookLM Mini - Project CLI Manager (Windows)
-:: Usage:
-::   manage.bat dev     - Chạy môi trường phát triển (Auto reload)
-::   manage.bat health  - Kiểm tra sức khỏe toàn bộ hệ sinh thái
-::   manage.bat install - Cài đặt toàn bộ dependencies (Python & Frontend)
-::   manage.bat build   - Biên dịch Frontend React SPA vào production
-::   manage.bat clean   - Dọn dẹp cache (__pycache__, logs, temporary files)
-:: ==============================================================================
+REM ==============================================================================
+REM Google NotebookLM Mini - Project CLI Manager (Windows)
+REM Usage:
+REM   manage.bat dev     - Chay moi truong phat trien (Auto reload)
+REM   manage.bat health  - Kiem tra suc khoe toan bo he sinh thai
+REM   manage.bat install - Cai dat toan bo dependencies (Python & Frontend)
+REM   manage.bat build   - Bien dich Frontend React SPA vao production
+REM   manage.bat clean   - Don dep cache (__pycache__, logs, temporary files)
+REM ==============================================================================
 
 chcp 65001 >nul
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0"
 set "PYTHONUNBUFFERED=1"
+REM Prevent an inherited PYTHONINSPECT=1 from opening a Python prompt.
+set "PYTHONINSPECT="
 
-:: Kích hoạt môi trường ảo nếu có
+REM Kich hoat moi truong ao neu co.
 if exist ".venv\Scripts\activate.bat" (
     call .venv\Scripts\activate.bat
 )

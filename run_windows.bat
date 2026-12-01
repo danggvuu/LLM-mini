@@ -1,219 +1,216 @@
 @echo off
-:: ==============================================================================
-:: Google NotebookLM Mini - 1-Click Launcher (Windows)
-:: Tự động tạo môi trường ảo (.venv), cài đặt thư viện và khởi chạy máy chủ.
-:: ==============================================================================
+setlocal EnableExtensions DisableDelayedExpansion
+
+REM ================================================================================
+REM NotebookLM Mini - 1-Click Launcher (Windows)
+REM Creates the virtual environment, installs dependencies, and starts the server.
+REM ================================================================================
 
 title NotebookLM Mini Launcher
 chcp 65001 >nul
-cd /d "%~dp0"
-set "PYTHONPATH=%~dp0"
+set "ROOT=%~dp0"
+cd /d "%ROOT%"
+if errorlevel 1 goto :ROOT_FAILED
+
+set "PYTHONPATH=%ROOT%"
 set "PYTHONUNBUFFERED=1"
+REM Prevent an inherited PYTHONINSPECT=1 from opening a Python prompt after -c/-m.
+set "PYTHONINSPECT="
 
 echo.
 echo ========================================================================
-echo          🚀 NOTEBOOKLM MINI - KHỞI ĐỘNG HỆ THỐNG 1-CLICK (WINDOWS)       
+echo          NotebookLM Mini - 1-Click Launcher (Windows)
 echo ========================================================================
 echo.
 
-:: -----------------------------------------------------------------------------
-:: 1. TÌM KIẾM TRÌNH THÔNG DỊCH PYTHON
-:: -----------------------------------------------------------------------------
+REM -----------------------------------------------------------------------------
+REM 1. Find a compatible Python interpreter.
+REM -----------------------------------------------------------------------------
 set "SYSTEM_PY="
+set "SYSTEM_PY_ARGS="
 
-:: Kiểm tra lệnh python trong PATH. Dự án dùng Python 3.11+.
 python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
-if not errorlevel 1 (
-    set "SYSTEM_PY=python"
-    goto :PYTHON_FOUND
-)
+if not errorlevel 1 set "SYSTEM_PY=python"
+if defined SYSTEM_PY goto :PYTHON_FOUND
 
-:: Kiểm tra lệnh py launcher
 py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
 if not errorlevel 1 (
-    set "SYSTEM_PY=py -3"
-    goto :PYTHON_FOUND
+    set "SYSTEM_PY=py"
+    set "SYSTEM_PY_ARGS=-3"
 )
+if defined SYSTEM_PY goto :PYTHON_FOUND
 
-:: Quét các đường dẫn cài đặt Python thông dụng trên Windows
-if exist "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" (
-    set SYSTEM_PY="%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
-    goto :PYTHON_FOUND
-)
-if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" (
-    set SYSTEM_PY="%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-    goto :PYTHON_FOUND
-)
-if exist "%ProgramFiles%\Python311\python.exe" (
-    set SYSTEM_PY="%ProgramFiles%\Python311\python.exe"
-    goto :PYTHON_FOUND
-)
-if exist "%ProgramFiles%\Python312\python.exe" (
-    set SYSTEM_PY="%ProgramFiles%\Python312\python.exe"
-    goto :PYTHON_FOUND
-)
-if exist "C:\Python311\python.exe" (
-    set SYSTEM_PY="C:\Python311\python.exe"
-    goto :PYTHON_FOUND
-)
-if exist "C:\Python312\python.exe" (
-    set SYSTEM_PY="C:\Python312\python.exe"
-    goto :PYTHON_FOUND
-)
-if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" (
-    set SYSTEM_PY="%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
-    goto :PYTHON_FOUND
-)
-if exist "%ProgramFiles%\Python313\python.exe" (
-    set SYSTEM_PY="%ProgramFiles%\Python313\python.exe"
-    goto :PYTHON_FOUND
-)
+REM Check common per-user and system-wide Python install locations.
+if exist "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" set "SYSTEM_PY=%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "SYSTEM_PY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" set "SYSTEM_PY=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "%ProgramFiles%\Python311\python.exe" set "SYSTEM_PY=%ProgramFiles%\Python311\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "%ProgramFiles%\Python312\python.exe" set "SYSTEM_PY=%ProgramFiles%\Python312\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "%ProgramFiles%\Python313\python.exe" set "SYSTEM_PY=%ProgramFiles%\Python313\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "C:\Python311\python.exe" set "SYSTEM_PY=C:\Python311\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "C:\Python312\python.exe" set "SYSTEM_PY=C:\Python312\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+if exist "C:\Python313\python.exe" set "SYSTEM_PY=C:\Python313\python.exe"
+if defined SYSTEM_PY goto :PYTHON_FOUND
+goto :PYTHON_NOT_FOUND
+
+:PYTHON_FOUND
+echo [1/5] Python: %SYSTEM_PY% %SYSTEM_PY_ARGS%
+
+REM -----------------------------------------------------------------------------
+REM 2. Create and activate the project virtual environment.
+REM -----------------------------------------------------------------------------
+set "RUN_PY=%ROOT%.venv\Scripts\python.exe"
+if exist "%RUN_PY%" goto :VENV_READY
+
+echo [2/5] Creating the virtual environment (.venv)...
+"%SYSTEM_PY%" %SYSTEM_PY_ARGS% -m venv "%ROOT%.venv"
+if errorlevel 1 goto :VENV_CREATE_FAILED
+if not exist "%RUN_PY%" goto :VENV_CREATE_FAILED
+
+:VENV_READY
+set "VIRTUAL_ENV="
+call "%ROOT%.venv\Scripts\activate.bat"
+if not defined VIRTUAL_ENV goto :VENV_ACTIVATE_FAILED
+
+"%RUN_PY%" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+if errorlevel 1 goto :VENV_PYTHON_OLD
+echo [2/5] Virtual environment (.venv) is ready.
+
+REM -----------------------------------------------------------------------------
+REM 3. Check and install backend dependencies.
+REM -----------------------------------------------------------------------------
+echo [3/5] Checking backend dependencies...
+"%RUN_PY%" -c "import fastapi, uvicorn, qdrant_client, sentence_transformers, edge_tts, markitdown, pytesseract" >nul 2>&1
+if not errorlevel 1 goto :BACKEND_DEPS_READY
+
+echo.
+echo ========================================================================
+echo Missing backend dependencies. Installing requirements.txt...
+echo This may take several minutes on the first launch.
+echo ========================================================================
+echo.
+"%RUN_PY%" -m pip install --upgrade pip
+if errorlevel 1 goto :INSTALL_FAILED
+"%RUN_PY%" -m pip install -r "%ROOT%requirements.txt"
+if errorlevel 1 goto :INSTALL_FAILED
+echo [3/5] Backend dependencies installed.
+
+:BACKEND_DEPS_READY
+"%RUN_PY%" -c "import pydub, gtts" >nul 2>&1
+if not errorlevel 1 goto :FRONTEND_CHECK
+"%RUN_PY%" -m pip install pydub gtts
+if errorlevel 1 goto :INSTALL_FAILED
+
+REM -----------------------------------------------------------------------------
+REM 4. Ensure the React frontend has a production build.
+REM -----------------------------------------------------------------------------
+:FRONTEND_CHECK
+if exist "%ROOT%frontend\dist\index.html" goto :FRONTEND_READY
+echo [4/5] Frontend build not found. Checking npm...
+where npm >nul 2>&1
+if errorlevel 1 goto :NPM_MISSING
+echo [4/5] Building the React frontend...
+call :BUILD_FRONTEND
+if errorlevel 1 goto :BUILD_FAILED
+
+:FRONTEND_READY
+echo [4/5] Frontend is ready.
+
+REM -----------------------------------------------------------------------------
+REM 5. Check the port and start the FastAPI application.
+REM -----------------------------------------------------------------------------
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$c=New-Object Net.Sockets.TcpClient; try{$c.Connect('127.0.0.1',8000); exit 0}catch{exit 1}finally{$c.Dispose()}" >nul 2>&1
+if not errorlevel 1 goto :PORT_IN_USE
+
+echo [5/5] Starting the backend at http://localhost:8000 ...
+start "NotebookLM Ready Check" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; 1..60 | %% { try { $r=Invoke-RestMethod http://127.0.0.1:8000/api/system/ready -TimeoutSec 2; if($r.ready){$ok=$true; break} } catch {}; Start-Sleep -Milliseconds 500 }; if($ok){Start-Process http://localhost:8000}"
+"%RUN_PY%" -m uvicorn src.api.api:app --host 127.0.0.1 --port 8000
+if not errorlevel 1 goto :EXIT_OK
+goto :SERVER_FAILED
+
+REM Build the frontend in a subroutine so pushd/popd always restore the root.
+:BUILD_FRONTEND
+pushd "%ROOT%frontend"
+if errorlevel 1 exit /b 1
+call npm run build
+set "BUILD_EXIT=%ERRORLEVEL%"
+popd
+exit /b %BUILD_EXIT%
+
+:ROOT_FAILED
+echo.
+echo ERROR: Could not change to the project directory:
+echo        %ROOT%
+pause
+endlocal & exit /b 1
 
 :PYTHON_NOT_FOUND
 echo.
-echo ❌ LỖI: Không tìm thấy Python 3.11+ trên máy tính!
-echo.
-echo 👉 Vui lòng tải và cài đặt Python từ trang chủ:
-echo    https://www.python.org/downloads/
-echo.
-echo ⚠️  LƯU Ý QUAN TRỌNG KHI CÀI ĐẶT:
-echo    Hãy nhớ tích chọn ô: [X] "Add python.exe to PATH" ở màn hình đầu tiên!
-echo.
+echo ERROR: Python 3.11 or newer was not found.
+echo Install it from https://www.python.org/downloads/ and enable Add Python to PATH.
 pause
-exit /b 1
+endlocal & exit /b 1
 
-:PYTHON_FOUND
-echo [1/4] Đã nhận diện Python: %SYSTEM_PY%
-
-:: -----------------------------------------------------------------------------
-:: 2. THIẾT LẬP MÔI TRƯỜNG ẢO PYTHON (.venv)
-:: -----------------------------------------------------------------------------
-if not exist ".venv\Scripts\python.exe" (
-    echo [2/4] Chưa có môi trường ảo (.venv). Đang tự động khởi tạo...
-    %SYSTEM_PY% -m venv .venv
-    if errorlevel 1 (
-        echo ❌ Không thể tạo môi trường .venv. Dừng để tránh cài nhầm vào Python hệ thống.
-        pause
-        exit /b 1
-    ) else (
-        echo [2/4] Đã tạo thành công môi trường ảo .venv!
-        set "RUN_PY=.venv\Scripts\python.exe"
-    )
-) else (
-    echo [2/4] Môi trường ảo (.venv) đã sẵn sàng.
-    set "RUN_PY=.venv\Scripts\python.exe"
-)
-
-:: Dùng trực tiếp Python trong .venv để tránh phụ thuộc vào trạng thái activate.
-%RUN_PY% -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
-if errorlevel 1 goto :VENV_PYTHON_OLD
-
-:: -----------------------------------------------------------------------------
-:: 3. KIỂM TRA VÀ TỰ ĐỘNG CÀI ĐẶT THƯ VIỆN (FASTAPI, UVICORN, QDRANT...)
-:: -----------------------------------------------------------------------------
-echo [3/4] Đang kiểm tra các gói thư viện dự án...
-%RUN_PY% -c "import fastapi, uvicorn, qdrant_client, sentence_transformers, edge_tts, markitdown, pytesseract" >nul 2>&1
-if errorlevel 1 (
-    echo.
-    echo ========================================================================
-    echo 📦  PHÁT HIỆN THIẾU THƯ VIỆN BACKEND!
-    echo ⏳ Đang tự động cài đặt các thư viện cần thiết từ requirements.txt...
-    echo 💡 Quá trình này chỉ diễn ra 1 lần duy nhất trong lần khởi động đầu tiên.
-    echo ========================================================================
-    echo.
-    %RUN_PY% -m pip install --upgrade pip
-    if errorlevel 1 goto :INSTALL_FAILED
-    %RUN_PY% -m pip install -r requirements.txt
-    if errorlevel 1 (
-        goto :INSTALL_FAILED
-    )
-    echo [3/4] Cài đặt thư viện hoàn tất!
-) else (
-    echo [3/4] Toàn bộ thư viện Backend đã đầy đủ và sẵn sàng.
-)
-
-:: Đảm bảo các gói âm thanh luôn sẵn sàng
-%RUN_PY% -c "import pydub, gtts" >nul 2>&1
-if errorlevel 1 (
-    %RUN_PY% -m pip install pydub gtts
-    if errorlevel 1 goto :INSTALL_FAILED
-)
-
-:: -----------------------------------------------------------------------------
-:: 4. KIỂM TRA BẢN BUILD FRONTEND REACT
-:: -----------------------------------------------------------------------------
-if not exist "frontend\dist\index.html" (
-    echo [4/4] Đang kiểm tra giao diện Frontend...
-    where npm >nul 2>&1
-    if not errorlevel 1 (
-        echo [4/4] Đang biên dịch giao diện React SPA...
-        cd frontend
-        call npm run build
-        if errorlevel 1 (
-            cd ..
-            goto :BUILD_FAILED
-        )
-        cd ..
-    ) else (
-        if not exist "frontend\dist\index.html" goto :NPM_MISSING
-        echo [!] Không tìm thấy npm; dùng frontend/dist có sẵn.
-    )
-) else (
-    echo [4/4] Giao diện React SPA đã sẵn sàng.
-)
-
-echo [5/5] Đang khởi động Backend...
- powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=New-Object Net.Sockets.TcpClient; try{$c.Connect('127.0.0.1',8000); exit 0}catch{exit 1}finally{$c.Dispose()}" >nul 2>&1
-if not errorlevel 1 goto :PORT_IN_USE
-echo [5/5] Đang chờ Backend sẵn sàng rồi mới mở trình duyệt...
-start "NotebookLM Ready Check" /b powershell -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; 1..60 | %% { try { $r=Invoke-RestMethod http://127.0.0.1:8000/api/system/ready -TimeoutSec 2; if($r.ready){$ok=$true; break} } catch {}; Start-Sleep -Milliseconds 500 }; if($ok){Start-Process http://localhost:8000}"
-%RUN_PY% -m uvicorn src.api.api:app --host 127.0.0.1 --port 8000
-
-if errorlevel 1 (
-    echo.
-    echo ❌ Đã xảy ra lỗi khi khởi chạy máy chủ!
-    echo Vui lòng kiểm tra lại thông báo lỗi ở trên.
-    echo.
-    pause
-)
-exit /b 0
-
-:INSTALL_FAILED
+:VENV_CREATE_FAILED
 echo.
-echo ❌ Cài đặt dependency thất bại.
-echo Kiểm tra Internet, quyền ghi và Python 3.11+. Chạy lại manage.bat install để xem log.
+echo ERROR: Could not create the .venv virtual environment.
+echo Check Python installation and write permissions, then try again.
 pause
-exit /b 1
+endlocal & exit /b 1
+
+:VENV_ACTIVATE_FAILED
+echo.
+echo ERROR: Could not activate the .venv virtual environment.
+pause
+endlocal & exit /b 1
 
 :VENV_PYTHON_OLD
 echo.
-echo ❌ Môi trường .venv hiện có dùng Python cũ hơn 3.11.
-echo Hãy đổi tên hoặc xóa .venv rồi chạy lại launcher để tạo môi trường mới.
+echo ERROR: The existing .venv uses Python older than 3.11.
+echo Rename or remove .venv, then run this launcher again.
 pause
-exit /b 1
+endlocal & exit /b 1
+
+:INSTALL_FAILED
+echo.
+echo ERROR: Dependency installation failed.
+echo Check Internet access, write permissions, and the pip output above.
+pause
+endlocal & exit /b 1
 
 :BUILD_FAILED
 echo.
-echo ❌ Build frontend thất bại. Kiểm tra Node.js/npm và log phía trên.
+echo ERROR: Frontend build failed. Check Node.js/npm and the output above.
 pause
-exit /b 1
+endlocal & exit /b 1
 
 :NPM_MISSING
 echo.
-echo ❌ Chưa có frontend/dist và không tìm thấy npm.
-echo Cài Node.js LTS rồi chạy lại launcher.
+echo ERROR: frontend\dist\index.html is missing and npm was not found.
+echo Install Node.js LTS, then run this launcher again.
 pause
-exit /b 1
-
-:SERVER_FAILED
-echo.
-echo ❌ Backend không sẵn sàng sau 30 giây.
-echo Có thể cổng 8000 đang bị chiếm hoặc dependency backend bị lỗi.
-pause
-exit /b 1
+endlocal & exit /b 1
 
 :PORT_IN_USE
 echo.
-echo ❌ Cổng 8000 đã có dịch vụ khác đang chạy. Hãy dừng dịch vụ đó rồi mở lại.
+echo ERROR: Port 8000 is already in use. Stop the other service and try again.
 pause
-exit /b 1
+endlocal & exit /b 1
+
+:SERVER_FAILED
+echo.
+echo ERROR: The backend stopped unexpectedly.
+echo Check the Python traceback above and the dependency configuration.
+pause
+endlocal & exit /b 1
+
+:EXIT_OK
+endlocal & exit /b 0
