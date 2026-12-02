@@ -2,11 +2,12 @@ import os
 import logging
 import re
 from typing import Dict, Any
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
 from src.api.deps import (
     get_session_manager,
+    get_search_engine,
     get_vector_store,
     get_embedder,
     _get_notes_path,
@@ -100,6 +101,47 @@ def seed_lao_cai_notebook_endpoint():
 def list_notebooks():
     sm = get_session_manager()
     return [public_notebook(notebook) for notebook in sm.list_notebooks()]
+
+
+@router.get("/api/search")
+def search_all_notebooks(
+    q: str = Query(min_length=2, max_length=500),
+    limit: int = Query(default=20, ge=1, le=50),
+):
+    """Search indexed source content across notebooks without exposing credentials."""
+    query = q.strip()
+    if len(query) < 2:
+        raise HTTPException(status_code=422, detail="Nhập ít nhất 2 ký tự để tìm nội dung.")
+
+    sm = get_session_manager()
+    notebooks = sm.list_notebooks()
+    notebook_by_id = {notebook["id"]: notebook for notebook in notebooks}
+    if not notebook_by_id:
+        return {"results": [], "notebooks_searched": 0}
+
+    matches = get_search_engine().search_all(
+        query=query,
+        notebook_ids=list(notebook_by_id),
+        top_k=limit,
+    )
+    results = []
+    for match in matches:
+        metadata = match.get("metadata", {})
+        notebook = notebook_by_id.get(metadata.get("notebook_id"))
+        if not notebook:
+            continue
+        source = (
+            metadata.get("filename") or metadata.get("source_file")
+            or metadata.get("title") or metadata.get("source_url") or "Tài liệu"
+        )
+        results.append({
+            "notebook_id": notebook["id"],
+            "notebook_title": notebook["title"],
+            "source": source,
+            "snippet": match.get("content", "")[:700],
+            "score": match.get("score", 0),
+        })
+    return {"results": results, "notebooks_searched": len(notebook_by_id)}
 
 @router.get("/api/notebooks/{notebook_id}")
 def get_notebook(notebook_id: str):

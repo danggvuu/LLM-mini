@@ -84,6 +84,14 @@ def _reciprocal_rank_fusion(
 
     return fused
 
+
+def _chunk_key(chunk: Dict[str, Any]) -> str:
+    metadata = chunk.get("metadata", {})
+    chunk_id = metadata.get("chunk_id") or hashlib.md5(
+        chunk.get("content", "").encode("utf-8", errors="ignore")
+    ).hexdigest()
+    return f"{metadata.get('notebook_id', '')}:{chunk_id}"
+
 class HybridSearcher:
     def __init__(self, vector_store: VectorStoreManager):
         self.vector_store = vector_store
@@ -108,3 +116,43 @@ class HybridSearcher:
             bm25_results = bm25_future.result()
 
         return _reciprocal_rank_fusion(semantic_results, bm25_results)
+
+    def search_all(
+        self,
+        query: str,
+        notebook_ids: List[str],
+        k: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Fuse one collection-wide vector search with each notebook's BM25 ranking."""
+        scores = {}
+        chunk_map = {}
+
+        try:
+            semantic_results = self.vector_store.search_all(query, limit=k)
+        except Exception as exc:
+            logger.warning("Collection-wide vector search failed: %s", exc)
+            semantic_results = []
+
+        for rank, chunk in enumerate(semantic_results, start=1):
+            key = _chunk_key(chunk)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + rank)
+            chunk_map.setdefault(key, chunk)
+
+        for notebook_id in notebook_ids:
+            try:
+                index = get_bm25_index(notebook_id)
+                for rank, (document, score) in enumerate(index.search(query, top_k=k), start=1):
+                    metadata = dict(document.metadata or {})
+                    metadata.setdefault("notebook_id", notebook_id)
+                    metadata.setdefault("chunk_id", document.chunk_id)
+                    chunk = {"score": float(score), "content": document.text, "metadata": metadata}
+                    key = _chunk_key(chunk)
+                    scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + rank)
+                    chunk_map.setdefault(key, chunk)
+            except Exception as exc:
+                logger.warning("BM25 search failed for notebook %s: %s", notebook_id, exc)
+
+        return [
+            {**chunk_map[key], "score": score}
+            for key, score in sorted(scores.items(), key=lambda item: item[1], reverse=True)
+        ]

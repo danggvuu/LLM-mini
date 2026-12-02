@@ -14,12 +14,23 @@ echo "          🚀 NOTEBOOKLM MINI - KHỞI ĐỘNG HỆ THỐNG 1-CLICK (macO
 echo "========================================================================"
 echo ""
 
-# 1. Tìm trình thông dịch Python phù hợp
+# 1. Ưu tiên Python trong virtualenv hợp lệ, sau đó tìm Python hệ thống phù hợp.
 PY_CMD=""
-if command -v python3 &>/dev/null; then
-    PY_CMD="python3"
-elif command -v python &>/dev/null; then
-    PY_CMD="python"
+if [ -x ".venv/bin/python" ] && .venv/bin/python -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+    PY_CMD=".venv/bin/python"
+else
+    for candidate in \
+        python3.14 python3.13 python3.12 python3.11 python3 python \
+        /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 \
+        /Library/Frameworks/Python.framework/Versions/3.11/bin/python3; do
+        if command -v "$candidate" &>/dev/null && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' &>/dev/null; then
+            PY_CMD="$candidate"
+            break
+        fi
+    done
 fi
 
 if [ -z "$PY_CMD" ]; then

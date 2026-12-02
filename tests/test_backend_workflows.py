@@ -131,6 +131,53 @@ def test_guide_status_contract_and_unknown_notebook(backend):
     assert backend.client.get("/api/notebooks/safe-nb/study-guide/status").json()["has_guide"] is False
 
 
+def test_global_content_search_returns_safe_notebook_and_source_metadata(backend, monkeypatch):
+    backend.sm.create_notebook("second-nb", "Second notebook", api_key="do-not-expose")
+    from src.api.routers import notebooks
+
+    class SearchEngine:
+        def search_all(self, query, notebook_ids, top_k):
+            assert query == "climate change"
+            assert set(notebook_ids) == {"safe-nb", "second-nb"}
+            assert top_k == 7
+            return [
+                {"content": "First notebook source text", "score": 0.8, "metadata": {"notebook_id": "safe-nb", "filename": "first.pdf"}},
+                {"content": "Second notebook source text", "score": 0.7, "metadata": {"notebook_id": "second-nb", "source_file": "second.docx"}},
+                {"content": "Orphaned content", "score": 0.6, "metadata": {"notebook_id": "deleted-nb", "filename": "old.txt"}},
+            ]
+
+    monkeypatch.setattr(notebooks, "get_search_engine", lambda: SearchEngine())
+    response = backend.client.get("/api/search", params={"q": "climate change", "limit": 7})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["notebooks_searched"] == 2
+    assert [(item["notebook_id"], item["source"]) for item in body["results"]] == [
+        ("safe-nb", "first.pdf"),
+        ("second-nb", "second.docx"),
+    ]
+    assert "do-not-expose" not in response.text
+
+
+@pytest.mark.parametrize("query", ["x", "  "])
+def test_global_content_search_rejects_too_short_query(backend, query):
+    response = backend.client.get("/api/search", params={"q": query})
+    assert response.status_code == 422
+
+
+def test_global_content_search_does_not_start_search_without_notebooks(backend, monkeypatch):
+    backend.sm.delete_notebook("safe-nb")
+    from src.api.routers import notebooks
+
+    def unexpected_search_engine():
+        raise AssertionError("Search must not initialize when no notebook exists")
+
+    monkeypatch.setattr(notebooks, "get_search_engine", unexpected_search_engine)
+    response = backend.client.get("/api/search", params={"q": "climate"})
+    assert response.status_code == 200
+    assert response.json() == {"results": [], "notebooks_searched": 0}
+
+
 def test_guide_generation_reports_completed_and_integer_answer(backend, monkeypatch):
     add_source(backend)
     llm = SequenceLLM(guide_responses(answer="B"))

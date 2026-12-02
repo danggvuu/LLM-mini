@@ -198,3 +198,32 @@ class SearchEngine:
         except Exception as e:
             logger.warning(f"Lỗi reranking: {e}")
             return candidates[:top_k]
+
+    def search_all(
+        self,
+        query: str,
+        notebook_ids: List[str],
+        top_k: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Search across notebooks while preserving per-notebook retrieval metadata."""
+        if not query.strip() or not notebook_ids:
+            return []
+
+        candidates = self.hybrid_searcher.search_all(
+            query=query,
+            notebook_ids=notebook_ids,
+            k=max(top_k * 3, 10),
+        )
+        allowed_notebooks = set(notebook_ids)
+        candidates = [
+            candidate for candidate in candidates
+            if candidate.get("metadata", {}).get("notebook_id") in allowed_notebooks
+        ]
+        if not candidates:
+            return []
+
+        try:
+            return self.reranker.rerank(query, candidates, top_k=top_k)
+        except Exception as exc:
+            logger.warning("Global search reranking skipped: %s", exc)
+            return candidates[:top_k]

@@ -204,6 +204,24 @@ class VectorStoreManager:
             })
         return results
 
+    def search_all(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
+        """Search the shared collection once so callers can search across notebooks."""
+        query_vector = self.embedder.embed_query(query)
+        res = self.client.query_points(
+            collection_name=self.collection_name,
+            query=query_vector,
+            limit=limit,
+            with_payload=True,
+        )
+        return [
+            {
+                "score": hit.score,
+                "content": (hit.payload or {}).get("content", ""),
+                "metadata": {key: value for key, value in (hit.payload or {}).items() if key != "content"},
+            }
+            for hit in res.points
+        ]
+
     def get_all_chunks(self, limit: int = 500, notebook_id: str = None) -> List[Dict[str, Any]]:
         """Lấy tất cả các chunk trong collection hoặc lọc theo notebook_id."""
         from qdrant_client.http.models import Filter, FieldCondition, MatchValue
