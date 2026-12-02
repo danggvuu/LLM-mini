@@ -201,6 +201,7 @@ class StudioFilterRequest(BaseModel):
     notebook_id: Optional[str] = None
     source_filter: Optional[str] = None
     selected_documents: Optional[List[str]] = None
+    force_regenerate: bool = False
 
 # --- Helpers ---
 def resolve_llm_config(notebook: dict, override_provider: str = None, override_model: str = None) -> tuple:

@@ -1,6 +1,10 @@
 import os
+import asyncio
+import hashlib
+import json
 import re
 import uuid
+import weakref
 from pathlib import Path
 import logging
 from fastapi import APIRouter, File, UploadFile, BackgroundTasks, Form, HTTPException, Request, Depends
@@ -10,6 +14,7 @@ from src.ingestion.parsers.markitdown_parser import MarkItDownParser
 from src.ingestion.parsers.web_parser import WebParser
 from src.ingestion.chunking import AdaptiveChunker
 from src.learning.doc_comparator import DocComparator
+from src.llm.llm_client import validate_generated_text
 from src.api.deps import (
     get_session_manager,
     get_embedder,
@@ -28,6 +33,7 @@ from src.utils.config import settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Documents & Ingestion"])
+_REPORT_LOCKS = weakref.WeakValueDictionary()
 
 ALLOWED_UPLOAD_EXTENSIONS = {
     ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".csv", ".txt", ".md", ".html", ".htm",
@@ -365,14 +371,7 @@ async def get_document_chunks(
         ]
     return {"source": source, "total_chunks": len(matched), "chunks": matched}
 
-@router.post("/api/studio/critique")
-@router.post("/api/notebooks/{notebook_id}/studio/critique")
-async def create_critique(
-    req: StudioFilterRequest = StudioFilterRequest(),
-    notebook_id: str = Depends(get_notebook_id),
-    request: Request = None
-):
-    """Tạo Báo cáo Phản biện & Tìm lỗ hổng (Peer Review)."""
+async def _create_studio_report(tool, req, notebook_id, request):
     target_nb = req.notebook_id or notebook_id
     if (not target_nb or target_nb == "default") and request:
         if request.query_params.get("notebook_id"):
@@ -381,24 +380,57 @@ async def create_critique(
             target_nb = request.headers.get("x-notebook-id")
     _validate_notebook_id(target_nb)
     sm = get_session_manager()
-    if not sm.get_notebook(target_nb):
-        raise HTTPException(status_code=404, detail="Notebook not found")
-    select_notebook_documents(sm, target_nb, req.selected_documents if req.selected_documents is not None else ([req.source_filter] if req.source_filter else None))
-    engines = await run_in_threadpool(get_notebook_engines, target_nb)
-    source_filter = req.source_filter or (req.selected_documents[0] if req.selected_documents and len(req.selected_documents) == 1 else None)
-    llm_kwargs = engines.get("llm_kwargs", {})
-    try:
-        result = await run_in_threadpool(
-            engines["critique"].generate_critique,
-            source_filter=source_filter,
-            selected_documents=req.selected_documents,
-            **llm_kwargs
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if result.get("error"):
-        raise HTTPException(status_code=400, detail=result["error"])
-    return result
+    lock_key = (asyncio.get_running_loop(), sm.db_path, target_nb, tool)
+    lock = _REPORT_LOCKS.setdefault(lock_key, asyncio.Lock())
+    async with lock:
+        notebook = sm.get_notebook(target_nb)
+        if not notebook:
+            raise HTTPException(status_code=404, detail="Notebook not found")
+        selected = sorted(set(req.selected_documents)) if req.selected_documents is not None else None
+        docs = select_notebook_documents(sm, target_nb, selected if selected is not None else ([req.source_filter] if req.source_filter else None))
+        source_filter = req.source_filter or (selected[0] if selected and len(selected) == 1 else None)
+        revision = sm.get_source_revision(target_nb)
+        provider, model_name, api_key, base_url, is_private = resolve_llm_config(notebook)
+        # Store only a digest of the configuration, never credentials. A cache
+        # hit does not initialize the vector store, embedder or LLM engines.
+        cache_key = hashlib.sha256(json.dumps({
+            "version": 1, "revision": revision, "sources": sorted(doc["filename"] for doc in docs),
+            "selection": selected, "source_filter": source_filter,
+            "model": [provider, model_name, base_url, api_key, is_private],
+        }, sort_keys=True).encode("utf-8")).hexdigest()
+        if not req.force_regenerate:
+            cached = sm.get_studio_report(target_nb, tool, cache_key)
+            if cached:
+                return {**cached, "cached": True}
+        engines = await run_in_threadpool(get_notebook_engines, target_nb)
+        operation = engines["critique"].generate_critique if tool == "critique" else engines["critique"].generate_action_plan
+        try:
+            result = await run_in_threadpool(
+                operation, source_filter=source_filter, selected_documents=selected,
+                provider=provider, model_name=model_name, api_key=api_key, base_url=base_url, is_private=is_private,
+            )
+            if result.get("error"):
+                raise HTTPException(status_code=400, detail=result["error"])
+            content = validate_generated_text(result.get("content", ""))
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        saved = sm.save_studio_report(target_nb, tool, cache_key, content, revision)
+        if not saved:
+            raise HTTPException(status_code=409, detail="Nguồn tài liệu đã thay đổi. Vui lòng mở lại báo cáo.")
+        return {**saved, "cached": False}
+
+
+@router.post("/api/studio/critique")
+@router.post("/api/notebooks/{notebook_id}/studio/critique")
+async def create_critique(
+    req: StudioFilterRequest = StudioFilterRequest(),
+    notebook_id: str = Depends(get_notebook_id),
+    request: Request = None
+):
+    """Mở báo cáo đã lưu hoặc tạo phản biện mới khi cần."""
+    return await _create_studio_report("critique", req, notebook_id, request)
 
 @router.post("/api/studio/action-plan")
 @router.post("/api/notebooks/{notebook_id}/studio/action-plan")
@@ -407,30 +439,5 @@ async def create_action_plan(
     notebook_id: str = Depends(get_notebook_id),
     request: Request = None
 ):
-    """Tạo Kế hoạch hành động (Action Matrix & Checklist)."""
-    target_nb = req.notebook_id or notebook_id
-    if (not target_nb or target_nb == "default") and request:
-        if request.query_params.get("notebook_id"):
-            target_nb = request.query_params.get("notebook_id")
-        elif request.headers.get("x-notebook-id"):
-            target_nb = request.headers.get("x-notebook-id")
-    _validate_notebook_id(target_nb)
-    sm = get_session_manager()
-    if not sm.get_notebook(target_nb):
-        raise HTTPException(status_code=404, detail="Notebook not found")
-    select_notebook_documents(sm, target_nb, req.selected_documents if req.selected_documents is not None else ([req.source_filter] if req.source_filter else None))
-    engines = await run_in_threadpool(get_notebook_engines, target_nb)
-    source_filter = req.source_filter or (req.selected_documents[0] if req.selected_documents and len(req.selected_documents) == 1 else None)
-    llm_kwargs = engines.get("llm_kwargs", {})
-    try:
-        result = await run_in_threadpool(
-            engines["critique"].generate_action_plan,
-            source_filter=source_filter,
-            selected_documents=req.selected_documents,
-            **llm_kwargs
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if result.get("error"):
-        raise HTTPException(status_code=400, detail=result["error"])
-    return result
+    """Mở kế hoạch đã lưu hoặc tạo kế hoạch mới khi cần."""
+    return await _create_studio_report("action_plan", req, notebook_id, request)

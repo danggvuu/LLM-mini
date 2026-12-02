@@ -112,6 +112,18 @@ class SessionManager:
                     updated_at TEXT NOT NULL
                 )
             ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS studio_reports (
+                    notebook_id TEXT NOT NULL,
+                    tool TEXT NOT NULL,
+                    cache_key TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (notebook_id, tool, cache_key),
+                    FOREIGN KEY (notebook_id) REFERENCES notebooks (id)
+                )
+            ''')
             
             # Schema Migration tự động nếu các cột chưa tồn tại
             migrations = [
@@ -302,6 +314,7 @@ class SessionManager:
             conn.execute("DELETE FROM flashcard_progress WHERE notebook_id = ?", (notebook_id,))
             conn.execute("DELETE FROM study_guides WHERE notebook_id = ?", (notebook_id,))
             conn.execute("DELETE FROM study_guide_jobs WHERE notebook_id = ?", (notebook_id,))
+            conn.execute("DELETE FROM studio_reports WHERE notebook_id = ?", (notebook_id,))
             conn.execute("DELETE FROM messages WHERE notebook_id = ?", (notebook_id,))
             conn.execute("DELETE FROM documents WHERE notebook_id = ?", (notebook_id,))
             conn.execute("DELETE FROM notebooks WHERE id = ?", (notebook_id,))
@@ -361,6 +374,30 @@ class SessionManager:
             row = conn.execute("SELECT source_revision FROM notebooks WHERE id = ?", (notebook_id,)).fetchone()
             return row[0] if row else None
 
+    def get_studio_report(self, notebook_id: str, tool: str, cache_key: str) -> Optional[Dict]:
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT content, created_at FROM studio_reports WHERE notebook_id = ? AND tool = ? AND cache_key = ?",
+                (notebook_id, tool, cache_key),
+            ).fetchone()
+        return {"content": row[0], "created_at": row[1]} if row else None
+
+    def save_studio_report(self, notebook_id: str, tool: str, cache_key: str, content: str, source_revision: int) -> Optional[Dict]:
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT source_revision FROM notebooks WHERE id = ?", (notebook_id,)).fetchone()
+            if not row or row[0] != source_revision:
+                return None
+            conn.execute(
+                "INSERT OR REPLACE INTO studio_reports (notebook_id, tool, cache_key, content) VALUES (?, ?, ?, ?)",
+                (notebook_id, tool, cache_key, content),
+            )
+            created_at = conn.execute(
+                "SELECT created_at FROM studio_reports WHERE notebook_id = ? AND tool = ? AND cache_key = ?",
+                (notebook_id, tool, cache_key),
+            ).fetchone()[0]
+        return {"content": content, "created_at": created_at}
+
     def publish_podcast_audio(self, notebook_id: str, candidate: Path, source_revision: Optional[int] = None) -> str:
         if not notebook_id or len(notebook_id) > 128 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in notebook_id):
             raise ValueError("notebook_id không hợp lệ.")
@@ -391,6 +428,7 @@ class SessionManager:
         SessionManager._delete_generated_audio(notebook_id)
         conn.execute("UPDATE notebooks SET source_revision = source_revision + 1 WHERE id = ?", (notebook_id,))
         conn.execute("DELETE FROM study_guides WHERE notebook_id = ?", (notebook_id,))
+        conn.execute("DELETE FROM studio_reports WHERE notebook_id = ?", (notebook_id,))
         conn.execute("DELETE FROM flashcard_progress WHERE notebook_id = ?", (notebook_id,))
         conn.execute(
             "INSERT OR REPLACE INTO study_guide_jobs VALUES (?, ?, 'not_found', NULL, ?)",
