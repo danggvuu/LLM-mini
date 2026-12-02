@@ -567,16 +567,18 @@ def test_studio_reports_persist_and_cache_hits_skip_engine_startup(backend, monk
     def generate(**kwargs):
         calls.append(kwargs)
         return {"content": "Saved report"}
-    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(**{method: generate})})
+    monkeypatch.setattr(documents, "CritiqueAndActionGenerator", lambda *args, **kwargs: SimpleNamespace(**{method: generate}))
     url = f"/api/notebooks/safe-nb/studio/{tool}"
     payload = {"selected_documents": ["a.txt"]}
     first = backend.client.post(url, json=payload)
     assert first.status_code == 200 and first.json()["cached"] is False
     # A fresh manager simulates a page/backend restart reading the same file.
     monkeypatch.setattr(backend.deps, "session_manager", SessionManager(backend.sm.db_path))
-    def unexpected_engines(_):
+    def unexpected_engines(*args, **kwargs):
         raise AssertionError("Cached reports must not initialize AI/vector engines")
-    monkeypatch.setattr(documents, "get_notebook_engines", unexpected_engines)
+    monkeypatch.setattr(documents, "CritiqueAndActionGenerator", unexpected_engines)
+    monkeypatch.setattr(documents, "get_vector_store", unexpected_engines)
+    monkeypatch.setattr(documents, "get_llm_engine", unexpected_engines)
     second = backend.client.post(url, json=payload)
     assert second.status_code == 200
     assert second.json()["content"] == "Saved report" and second.json()["cached"] is True
@@ -591,7 +593,7 @@ def test_studio_report_refresh_selection_model_and_source_revision(backend, monk
     def generate(**kwargs):
         calls.append(kwargs)
         return {"content": f"Report {len(calls)}"}
-    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(generate_critique=generate)})
+    monkeypatch.setattr(documents, "CritiqueAndActionGenerator", lambda *args, **kwargs: SimpleNamespace(generate_critique=generate))
     url = "/api/notebooks/safe-nb/studio/critique"
     def report(**body):
         result = backend.client.post(url, json=body)
@@ -599,7 +601,7 @@ def test_studio_report_refresh_selection_model_and_source_revision(backend, monk
         return result.json()
     assert report(selected_documents=["b.txt", "a.txt"])["content"] == "Report 1"
     assert report(selected_documents=["a.txt", "b.txt"])["cached"] is True
-    assert report(selected_documents=["a.txt"], force_regenerate=True)["content"] == "Report 2"
+    assert report(selected_documents=["a.txt"])["content"] == "Report 2"
     assert report(selected_documents=["a.txt"], force_regenerate=True)["content"] == "Report 3"
     assert report(selected_documents=["a.txt"])["content"] == "Report 3"
     backend.sm.update_notebook_settings("safe-nb", model_name="another-model")
@@ -623,7 +625,7 @@ def test_studio_reports_do_not_save_errors_or_stale_generations(backend, monkeyp
             return {"content": "Valid report"}
         add_source(backend, "a.txt", "Source changed during generation")
         return {"content": "Stale report"}
-    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(generate_critique=generate)})
+    monkeypatch.setattr(documents, "CritiqueAndActionGenerator", lambda *args, **kwargs: SimpleNamespace(generate_critique=generate))
     url = "/api/notebooks/safe-nb/studio/critique"
     assert backend.client.post(url, json={}).status_code == 503
     assert backend.client.post(url, json={}).json()["content"] == "Valid report"
@@ -643,7 +645,7 @@ def test_concurrent_studio_report_requests_generate_once(backend, monkeypatch):
         entered.set()
         assert release.wait(timeout=5)
         return {"content": "Single generation"}
-    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(generate_critique=generate)})
+    monkeypatch.setattr(documents, "CritiqueAndActionGenerator", lambda *args, **kwargs: SimpleNamespace(generate_critique=generate))
     url = "/api/notebooks/safe-nb/studio/critique"
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(backend.client.post, url, json={})
@@ -656,6 +658,28 @@ def test_concurrent_studio_report_requests_generate_once(backend, monkeypatch):
     assert all(response.status_code == 200 for response in responses)
     assert sorted(response.json()["cached"] for response in responses) == [False, True]
     assert len(calls) == 1
+
+
+def test_first_critique_does_not_initialize_unneeded_search_models(backend, monkeypatch):
+    add_source(backend)
+    llm = SequenceLLM(["A real critique from the selected source"])
+    monkeypatch.setattr(backend.deps, "llm_engine", llm)
+    def unexpected_search():
+        raise AssertionError("Critique does not need the search/reranker models")
+    monkeypatch.setattr(backend.deps, "get_search_engine", unexpected_search)
+    response = backend.client.post("/api/notebooks/safe-nb/studio/critique", json={"selected_documents": ["a.txt"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["content"] == "A real critique from the selected source"
+    assert len(llm.prompts) == 1 and "Source knowledge" in llm.prompts[0]
+
+
+def test_deleted_notebook_cannot_publish_or_recover_studio_reports(backend):
+    add_source(backend)
+    revision = backend.sm.get_source_revision("safe-nb")
+    assert backend.sm.save_studio_report("safe-nb", "critique", "test-key", "Saved report", revision)
+    backend.sm.delete_notebook("safe-nb")
+    assert backend.sm.get_studio_report("safe-nb", "critique", "test-key") is None
+    assert backend.sm.save_studio_report("safe-nb", "critique", "test-key", "Late report", revision) is None
 
 
 def test_transcription_empty_audio_or_silence_not_success(backend, monkeypatch):

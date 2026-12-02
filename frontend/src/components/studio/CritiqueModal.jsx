@@ -110,7 +110,7 @@ export default function CritiqueModal({
             <div className="flex flex-col items-center justify-center py-16 gap-3 text-gray-400">
               <Loader className="w-7 h-7 animate-spin text-purple-400" />
               <p className="text-xs">Đang đọc tài liệu và phân tích chuyên sâu...</p>
-              <p className="text-xs text-center px-4">Lần tạo đầu cần chờ AI. Báo cáo sẽ được lưu để mở lại nhanh.</p>
+              <p className="text-xs text-center px-4">Báo cáo sẽ được lưu để những lần mở sau không cần tạo lại.</p>
             </div>
           ) : (
             <MarkdownRenderer content={critiqueModal.content} isDark={isDark} />

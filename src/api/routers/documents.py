@@ -14,6 +14,7 @@ from src.ingestion.parsers.markitdown_parser import MarkItDownParser
 from src.ingestion.parsers.web_parser import WebParser
 from src.ingestion.chunking import AdaptiveChunker
 from src.learning.doc_comparator import DocComparator
+from src.learning.critique_generator import CritiqueAndActionGenerator
 from src.llm.llm_client import validate_generated_text
 from src.api.deps import (
     get_session_manager,
@@ -402,8 +403,10 @@ async def _create_studio_report(tool, req, notebook_id, request):
             cached = sm.get_studio_report(target_nb, tool, cache_key)
             if cached:
                 return {**cached, "cached": True}
-        engines = await run_in_threadpool(get_notebook_engines, target_nb)
-        operation = engines["critique"].generate_critique if tool == "critique" else engines["critique"].generate_action_plan
+        llm = await run_in_threadpool(get_llm_engine)
+        store = await run_in_threadpool(get_vector_store)
+        generator = CritiqueAndActionGenerator(llm, store, sm, notebook_id=target_nb)
+        operation = generator.generate_critique if tool == "critique" else generator.generate_action_plan
         try:
             result = await run_in_threadpool(
                 operation, source_filter=source_filter, selected_documents=selected,
