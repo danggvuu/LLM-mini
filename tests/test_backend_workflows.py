@@ -659,6 +659,46 @@ def test_global_masked_key_save_preserves_secret(backend):
     assert backend.sm.get_app_settings()["openai_api_key"] == "Original secret"
 
 
+@pytest.mark.parametrize("endpoint_suffix", ["", "/responses"])
+def test_custom_connection_uses_saved_settings_with_responses_api(backend, monkeypatch, endpoint_suffix):
+    import requests
+    from src.llm.llm_client import LLMEngine
+
+    backend.sm.save_app_settings({
+        "custom_api_key": "isolated-test-key",
+        "custom_base_url": f"https://gateway.test/v1{endpoint_suffix}",
+    })
+    monkeypatch.setattr(LLMEngine, "_init_llama_cpp_lazy", lambda self: None)
+    calls = []
+
+    def provider_post(url, **kwargs):
+        calls.append((url, kwargs))
+        response = requests.Response()
+        response.encoding = "utf-8"
+        if url.endswith("/chat/completions"):
+            response.status_code = 400
+            response._content = json.dumps({"error": {"code": "chat_completions_disabled"}}).encode()
+        else:
+            assert url == "https://gateway.test/v1/responses"
+            response.status_code = 200
+            response.raw = io.BytesIO(
+                b'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"OK"}\r\n\r\n'
+                b'event: response.completed\r\ndata: {"type":"response.completed","response":{"status":"completed"}}\r\n\r\n'
+            )
+        return response
+
+    monkeypatch.setattr(requests, "post", provider_post)
+    result = backend.client.post("/api/llm/test-connection", json={"provider": "custom", "model_name": "test-model"})
+    assert result.status_code == 200
+    assert result.json()["success"] is True
+    assert result.json()["reply"] == "OK"
+    assert len(calls) == (1 if endpoint_suffix else 2)
+    assert all(kwargs["headers"]["Authorization"] == "Bearer isolated-test-key" for _, kwargs in calls)
+    assert calls[-1][1]["json"]["model"] == "test-model"
+    assert "isolated-test-key" not in result.text
+    assert backend.sm.get_app_settings()["custom_base_url"] == f"https://gateway.test/v1{endpoint_suffix}"
+
+
 def test_source_change_during_podcast_synthesis_cannot_publish_stale_audio(backend, monkeypatch):
     from src.learning.podcast_generator import PodcastGenerator
     add_source(backend)

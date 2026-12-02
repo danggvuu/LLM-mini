@@ -241,7 +241,7 @@ class LLMEngine:
                 api_key=api_key,
                 base_url=base_url
             ))
-            response_text = "".join(chunks).strip()
+            response_text = validate_generated_text("".join(chunks))
             latency = int((time.time() - start_time) * 1000)
 
             if response_text.startswith("⚠️") or "lỗi" in response_text.lower():
@@ -425,8 +425,9 @@ class LLMEngine:
             else:
                 endpoint_url = "http://localhost:1234/v1"
 
-        endpoint_url = endpoint_url.rstrip("/")
-        if not endpoint_url.endswith("/chat/completions"):
+        endpoint_url = endpoint_url.strip().rstrip("/")
+        use_responses = endpoint_url.endswith("/responses")
+        if not use_responses and not endpoint_url.endswith("/chat/completions"):
             endpoint_url += "/chat/completions"
 
         headers = {"Content-Type": "application/json"}
@@ -438,41 +439,105 @@ class LLMEngine:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        payload = {
-            "model": actual_model or ("claude-3-5-sonnet" if actual_provider == "9router" else "gpt-4o-mini"),
-            "messages": messages,
-            "stream": True
-        }
-
         try:
-            with requests.post(endpoint_url, headers=headers, json=payload, stream=True, timeout=60) as resp:
-                if resp.status_code != 200:
-                    yield f"⚠️ Lỗi từ {actual_provider.upper()} ({resp.status_code}): {resp.text}"
+            for attempt in range(2):
+                payload = {
+                    "model": actual_model or ("claude-3-5-sonnet" if actual_provider == "9router" else "gpt-4o-mini"),
+                    "stream": True,
+                }
+                if use_responses:
+                    payload.update(
+                        instructions=system_prompt,
+                        input=[{"role": "user", "content": [{"type": "input_text", "text": prompt}]}],
+                        store=False,
+                    )
+                else:
+                    payload["messages"] = messages
+
+                with requests.post(endpoint_url, headers=headers, json=payload, stream=True, timeout=60) as resp:
+                    if resp.status_code != 200:
+                        try:
+                            error = resp.json().get("error", {})
+                        except (ValueError, AttributeError):
+                            error = {}
+                        # Retry only an explicit protocol rejection, never auth or model errors.
+                        if (
+                            attempt == 0 and not use_responses
+                            and resp.status_code == 400 and isinstance(error, dict)
+                            and error.get("code") == "chat_completions_disabled"
+                        ):
+                            endpoint_url = endpoint_url[:-len("/chat/completions")] + "/responses"
+                            use_responses = True
+                            continue
+                        error_text = resp.text.replace(actual_key, "[REDACTED]") if actual_key else resp.text
+                        yield f"⚠️ Lỗi từ {actual_provider.upper()} ({resp.status_code}): {error_text}"
+                        return
+
+                    emitted_text = False
+                    for line in resp.iter_lines():
+                        if not line:
+                            continue
+                        line_str = line.decode("utf-8") if isinstance(line, bytes) else line
+                        if not line_str.startswith("data:"):
+                            continue
+                        chunk_str = line_str[5:].strip()
+                        if chunk_str == "[DONE]":
+                            break
+                        try:
+                            chunk_data = json.loads(chunk_str)
+                        except ValueError:
+                            if use_responses:
+                                raise RuntimeError("Responses API trả về dữ liệu stream không hợp lệ.")
+                            continue
+
+                        if use_responses:
+                            event_type = chunk_data.get("type", "")
+                            if event_type in ("response.output_text.delta", "response.refusal.delta"):
+                                content = chunk_data.get("delta", "")
+                                if content:
+                                    emitted_text = True
+                                    yield content
+                            elif event_type == "response.completed":
+                                if not emitted_text:
+                                    for item in (chunk_data.get("response") or {}).get("output", []):
+                                        if item.get("type") != "message":
+                                            continue
+                                        for part in item.get("content", []):
+                                            content = part.get("text") if part.get("type") == "output_text" else part.get("refusal")
+                                            if content:
+                                                emitted_text = True
+                                                yield content
+                                if not emitted_text:
+                                    raise RuntimeError("Responses API không trả về nội dung văn bản.")
+                                return
+                            elif event_type in ("error", "response.failed", "response.incomplete"):
+                                response_data = chunk_data.get("response") or {}
+                                error = response_data.get("error") or chunk_data.get("error") or {}
+                                message = error.get("message") if isinstance(error, dict) else str(error)
+                                reason = (response_data.get("incomplete_details") or {}).get("reason")
+                                raise RuntimeError(message or chunk_data.get("message") or reason or f"Responses API: {event_type}")
+                        else:
+                            choices = chunk_data.get("choices", [])
+                            if choices:
+                                content = choices[0].get("delta", {}).get("content", "")
+                                if content:
+                                    yield content
+                    if use_responses:
+                        raise RuntimeError("Luồng Responses API bị ngắt trước khi phản hồi hoàn tất.")
                     return
-                for line in resp.iter_lines():
-                    if line:
-                        line_str = line.decode('utf-8')
-                        if line_str.startswith("data: "):
-                            chunk_str = line_str[6:].strip()
-                            if chunk_str == "[DONE]":
-                                break
-                            try:
-                                chunk_data = json.loads(chunk_str)
-                                choices = chunk_data.get("choices", [])
-                                if choices:
-                                    delta = choices[0].get("delta", {})
-                                    content = delta.get("content", "")
-                                    if content:
-                                        yield content
-                            except Exception:
-                                pass
-            return
         except requests.exceptions.ConnectionError:
             provider_display = "9Router" if actual_provider == "9router" else actual_provider.upper()
-            yield f"⚠️ Không thể kết nối tới {provider_display} tại `{endpoint_url}`. Vui lòng kiểm tra lại dịch vụ đã bật chưa."
+            message = f"⚠️ Không thể kết nối tới {provider_display} tại `{endpoint_url}`. Vui lòng kiểm tra lại dịch vụ đã bật chưa."
+            if use_responses:
+                raise RuntimeError(message) from None
+            yield message
             return
         except Exception as e:
-            yield f"⚠️ Đã có lỗi xảy ra khi gọi {actual_provider}: {str(e)}"
+            error_text = str(e).replace(actual_key, "[REDACTED]") if actual_key else str(e)
+            message = f"⚠️ Đã có lỗi xảy ra khi gọi {actual_provider}: {error_text}"
+            if use_responses:
+                raise RuntimeError(message) from None
+            yield message
             return
 
     def build_rag_prompt(
