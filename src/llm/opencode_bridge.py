@@ -24,15 +24,21 @@ def find_opencode():
 
 
 def _stop_process(process):
-    if process.poll() is not None:
-        return
     if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            capture_output=True, timeout=10, check=False,
-        )
+        if process.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True, timeout=10, check=False,
+                )
+            finally:
+                if process.poll() is None:
+                    process.kill()
     else:
-        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, timeout=300):
@@ -42,7 +48,10 @@ def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, time
     model_name = (model_name or "").strip()
     if not model_name or len(model_name) > 200 or any(ord(char) < 32 for char in model_name):
         raise RuntimeError("Nhập Model ID hợp lệ cho OpenCode CLI, ví dụ gpt-6.1-sol.")
-    url = urlsplit((base_url or "").strip().rstrip("/"))
+    try:
+        url = urlsplit((base_url or "").strip().rstrip("/"))
+    except ValueError:
+        raise RuntimeError("Base URL của OpenCode CLI không hợp lệ.") from None
     if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment:
         raise RuntimeError("OpenCode CLI cần Base URL HTTP(S) của nhà cung cấp, không chứa key hay query string.")
     path = url.path.rstrip("/")
@@ -101,7 +110,7 @@ def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, time
                 "env": ["NOTEBOOKLM_BRIDGE_API_KEY"],
                 "package": "@opencode/ai/providers/openai-compatible/responses",
                 "settings": {"baseURL": endpoint, "apiKey": "{env:NOTEBOOKLM_BRIDGE_API_KEY}", "timeout": timeout * 1000},
-                "body": {"store": False, "tool_choice": "none"},
+                "body": {"store": False, "tools": [], "tool_choice": "none"},
                 "models": {"selected": {
                     "modelID": model_name, "name": model_name,
                     "capabilities": {"tools": False, "input": ["text"], "output": ["text"]},
@@ -131,8 +140,6 @@ def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, time
             _stop_process(process)
             process.communicate()
             raise
-        if process.returncode:
-            raise RuntimeError(f"OpenCode CLI kết thúc với mã lỗi {process.returncode}. Kiểm tra model, endpoint và quyền truy cập của nhà cung cấp trong ứng dụng.")
         texts = []
         completed = False
         for line in output.splitlines():
@@ -143,6 +150,18 @@ def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, time
             if not isinstance(event, dict):
                 continue
             if event.get("type") == "error":
+                error = event.get("error") or {}
+                if not isinstance(error, dict):
+                    error = {}
+                try:
+                    details = json.loads((error.get("response") or {}).get("body") or "{}")
+                    provider_error = details.get("error") or {}
+                except (ValueError, AttributeError, TypeError):
+                    provider_error = {}
+                if isinstance(provider_error, dict) and provider_error.get("code") == "client_not_allowed":
+                    raise RuntimeError("Nhà cung cấp vẫn từ chối OpenCode CLI (403, client_not_allowed). Cần được nhà cung cấp cấp quyền cho cách tích hợp này.")
+                if error.get("status") in (401, 403):
+                    raise RuntimeError(f"OpenCode CLI bị nhà cung cấp từ chối ({error['status']}). Kiểm tra API key và quyền truy cập của tài khoản.")
                 raise RuntimeError("OpenCode CLI báo lỗi khi gọi model. Kiểm tra key, endpoint, Model ID hoặc quyền sử dụng client tại nhà cung cấp.")
             if event.get("type") == "text":
                 text = (event.get("part") or {}).get("text")
@@ -152,6 +171,8 @@ def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, time
                 reason = (event.get("part") or {}).get("reason")
                 if reason in ("stop", "end_turn"):
                     completed = True
+        if process.returncode:
+            raise RuntimeError(f"OpenCode CLI kết thúc với mã lỗi {process.returncode}. Kiểm tra model, endpoint và quyền truy cập của nhà cung cấp trong ứng dụng.")
         if not completed or not texts:
             raise RuntimeError("OpenCode CLI chưa trả về câu trả lời văn bản hoàn tất. Kiểm tra cấu hình hoặc phiên bản CLI.")
         yield "".join(texts)

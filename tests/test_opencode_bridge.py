@@ -1,6 +1,4 @@
-import io
 import json
-import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -132,7 +130,8 @@ def test_llm_engine_routes_opencode_through_adapter(cli, monkeypatch):
     assert result["reply"] == "Answer [Source 1]"
 
 
-def test_real_opencode_cli_with_local_responses_provider(monkeypatch):
+@pytest.mark.parametrize("blocked", [False, True])
+def test_real_opencode_cli_with_local_responses_provider(monkeypatch, blocked):
     """Verify the installed CLI contract without a key or external model call."""
     import copy
     import threading
@@ -171,6 +170,13 @@ def test_real_opencode_cli_with_local_responses_provider(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             calls.append((self.path, body))
+            assert self.headers.get("Authorization") == "Bearer test-key"
+            if blocked:
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":"client_not_allowed","message":"Only coding clients allowed"}}')
+                return
             response = {
                 "id": "resp_test", "object": "response", "created_at": 1, "model": "test-model",
                 "status": "in_progress", "output": [],
@@ -203,14 +209,20 @@ def test_real_opencode_cli_with_local_responses_provider(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        result = "".join(bridge.generate_opencode(
-            "Reply with Bridge OK", "Return only the answer, without tools.", "test-model", "test-key",
-            f"http://127.0.0.1:{server.server_port}/v1", timeout=30,
-        ))
-        assert result == "Bridge OK"
+        def run():
+            return "".join(bridge.generate_opencode(
+                "Reply with Bridge OK", "Return only the answer, without tools.", "test-model", "test-key",
+                f"http://127.0.0.1:{server.server_port}/v1", timeout=30,
+            ))
+        if blocked:
+            with pytest.raises(RuntimeError, match="client_not_allowed"):
+                run()
+        else:
+            assert run() == "Bridge OK"
         assert len(calls) == 1 and calls[0][0] == "/v1/responses"
         assert calls[-1][1]["model"] == "test-model"
         assert not calls[-1][1].get("tools")
+        assert calls[-1][1].get("tool_choice") == "none"
         assert "CRITICAL - MAXIMUM STEPS" not in json.dumps(calls[-1][1])
         assert str(Path.cwd()) not in calls[-1][1].get("instructions", "")
     except Exception:

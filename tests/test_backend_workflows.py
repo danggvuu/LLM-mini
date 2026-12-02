@@ -659,6 +659,68 @@ def test_global_masked_key_save_preserves_secret(backend):
     assert backend.sm.get_app_settings()["openai_api_key"] == "Original secret"
 
 
+def test_opencode_settings_keep_key_private_and_support_masked_updates(backend):
+    payload = {"opencode_api_key": "opencode-private-key", "opencode_model": "test-model", "opencode_base_url": "https://gateway.test/v1"}
+    response = backend.client.post("/api/settings", json=payload)
+    assert response.status_code == 200
+    public = backend.client.get("/api/settings").json()
+    assert public["opencode_api_key"] == ""
+    assert public["opencode_api_key_configured"] is True
+    assert "opencode-private-key" not in json.dumps(public)
+    assert backend.client.post("/api/settings", json={"opencode_api_key": "******"}).status_code == 200
+    assert backend.sm.get_app_settings()["opencode_api_key"] == "opencode-private-key"
+    assert backend.client.post("/api/settings", json={"clear_api_keys": ["opencode_api_key"]}).status_code == 200
+    assert not backend.sm.get_app_settings()["opencode_api_key"]
+
+
+@pytest.mark.parametrize("notebook_override", [False, True])
+def test_opencode_chat_resolves_credentials_and_preserves_citations(backend, monkeypatch, notebook_override):
+    from src.llm.llm_client import LLMEngine
+    add_source(backend)
+    backend.sm.save_app_settings({
+        "opencode_api_key": "global-key", "opencode_base_url": "https://global.test/v1", "opencode_model": "global-model",
+    })
+    backend.sm.update_notebook_settings("safe-nb", provider="opencode", model_name="", base_url="", api_key="")
+    if notebook_override:
+        backend.sm.update_notebook_settings("safe-nb", model_name="notebook-model", api_key="notebook-key", base_url="https://notebook.test/v1")
+    expected = ("notebook-model", "notebook-key", "https://notebook.test/v1") if notebook_override else ("global-model", "global-key", "https://global.test/v1")
+    def generate(prompt, system_prompt, model_name, api_key, base_url):
+        assert (model_name, api_key, base_url) == expected
+        assert "Source knowledge" in prompt
+        assert system_prompt
+        yield "Bridge answer [1]"
+    monkeypatch.setattr("src.llm.opencode_bridge.generate_opencode", generate)
+    monkeypatch.setattr(LLMEngine, "_init_llama_cpp_lazy", lambda self: None)
+    monkeypatch.setattr(backend.deps, "llm_engine", LLMEngine())
+    monkeypatch.setattr(backend.deps, "search_engine", SimpleNamespace(retrieve=lambda *args, **kwargs: (
+        "[Source 1] Source knowledge", [{"content": "Source knowledge", "metadata": {"filename": "a.txt"}}],
+    )))
+    response = backend.client.post("/api/chat", json={"query": "Question", "notebook_id": "safe-nb", "selected_documents": ["a.txt"]})
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert "".join(event["text"] for event in events if event["type"] == "chunk") == "Bridge answer [1]"
+    assert next(event for event in events if event["type"] == "citations")["citations"][0]["filename"] == "a.txt"
+    assert backend.sm.get_chat_history("safe-nb")[-1]["content"] == "Bridge answer [1]"
+    assert expected[1] not in response.text
+
+
+def test_opencode_connection_inherits_only_opencode_settings(backend, monkeypatch):
+    from src.llm.llm_client import LLMEngine
+    backend.sm.save_app_settings({
+        "opencode_api_key": "opencode-key", "opencode_base_url": "https://bridge.test/v1", "custom_api_key": "unrelated-key",
+    })
+    monkeypatch.setattr(LLMEngine, "_init_llama_cpp_lazy", lambda self: None)
+    def generate(prompt, system_prompt, model_name, api_key, base_url):
+        assert api_key == "opencode-key" and base_url == "https://bridge.test/v1"
+        assert model_name == "test-model"
+        yield "OK"
+    monkeypatch.setattr("src.llm.opencode_bridge.generate_opencode", generate)
+    response = backend.client.post("/api/llm/test-connection", json={"provider": "opencode", "model_name": "test-model"})
+    assert response.status_code == 200
+    assert response.json()["success"] is True
+    assert response.json()["reply"] == "OK"
+
+
 @pytest.mark.parametrize("endpoint_suffix", ["", "/responses"])
 @pytest.mark.parametrize("operation", ["test-connection", "chat"])
 def test_custom_model_uses_responses_for_connection_and_chat(backend, monkeypatch, endpoint_suffix, operation):
