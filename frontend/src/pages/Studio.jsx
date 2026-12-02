@@ -33,6 +33,7 @@ import NotesModal from '../components/studio/NotesModal';
 import PasteTextModal from '../components/studio/PasteTextModal';
 import { requestJson, getErrorMessage, readSSE, escapeHtml } from '../lib/api';
 import { getCustomModels } from '../lib/customModels';
+import { createStudioReportLoader } from '../lib/studioReports';
 import useDialog from '../hooks/useDialog';
 
 function Studio() {
@@ -481,6 +482,7 @@ function Studio() {
 
   // Critique & Action Plan State
   const [critiqueModal, setCritiqueModal] = useState({ isOpen: false, type: '', title: '', content: '', loading: false });
+  const [studioReports] = useState(createStudioReportLoader);
 
   // Suggested questions extracted from studyGuide.faq
   const suggestedQuestions = useMemo(() => {
@@ -648,6 +650,7 @@ function Studio() {
         body: JSON.stringify(payload)
       });
       setActiveNotebook(updated.notebook);
+      studioReports.clear();
       showToast(`Đã chuyển sang ${newModelName || newProvider}.`);
       return true;
     } catch (e) {
@@ -1234,39 +1237,29 @@ function Studio() {
     }
   };
 
-  const handleRunStudioTool = async (toolId) => {
-    if (!requireSources() || critiqueModal.loading) return false;
+  const handleRunStudioTool = async (toolId, { force = false } = {}) => {
+    if (!requireSources()) return false;
     const isCritique = toolId === 'critique';
     const nbId = activeNotebook?.id || id || '';
-    const endpoint = isCritique 
-      ? `/api/studio/critique?notebook_id=${encodeURIComponent(nbId)}` 
-      : `/api/studio/action-plan?notebook_id=${encodeURIComponent(nbId)}`;
     const title = isCritique ? 'Báo Cáo Phản Biện & Tìm Lỗ Hổng (Peer Review)' : 'Kế Hoạch Hành Động Thực Tiễn (Action Plan)';
-    
-    setCritiqueModal({ isOpen: true, type: toolId, title, content: '', loading: true });
-    
+    const context = {
+      notebookId: nbId, toolId, selectedDocuments: Array.from(selectedDocs), documents,
+      model: [activeNotebook?.provider, activeNotebook?.model_name, activeNotebook?.base_url, activeNotebook?.is_private],
+    };
+    const requestKey = studioReports.key(context);
+    setCritiqueModal({ isOpen: true, type: toolId, title, content: '', loading: true, requestKey });
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'x-notebook-id': nbId
-        },
-        body: JSON.stringify({
-          notebook_id: nbId,
-          source_filter: selectedDocs.size === 1 ? Array.from(selectedDocs)[0] : null,
-          selected_documents: Array.from(selectedDocs)
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setCritiqueModal({ isOpen: true, type: toolId, title, content: data.content || data.error || 'Không có kết quả phân tích.', loading: false });
-      } else {
-        const err = await res.json().catch(() => ({}));
-        setCritiqueModal({ isOpen: true, type: toolId, title, content: err.detail || 'Lỗi khi gọi API phân tích.', loading: false });
-      }
+      const data = await studioReports.load(context, { force });
+      if (!mountedRef.current) return false;
+      setCritiqueModal(prev => prev.requestKey === requestKey
+        ? { ...prev, content: data.content, loading: false, error: false }
+        : prev);
+      return true;
     } catch (e) {
-      setCritiqueModal({ isOpen: true, type: toolId, title, content: 'Lỗi kết nối máy chủ: ' + e.message, loading: false });
+      if (mountedRef.current) setCritiqueModal(prev => prev.requestKey === requestKey
+        ? { ...prev, content: getErrorMessage(e, 'Không thể tạo báo cáo. Vui lòng thử lại.'), loading: false, error: true }
+        : prev);
+      return false;
     }
   };
 
@@ -3241,6 +3234,7 @@ function Studio() {
         isOpen={showSettings} 
         onClose={() => {
           setShowSettings(false);
+          studioReports.clear();
           fetchNotebookDetails();
           fetchLocalModels();
         }}
@@ -3304,6 +3298,7 @@ function Studio() {
         isOpen={showModelManagerModal}
         onClose={() => {
           setShowModelManagerModal(false);
+          studioReports.clear();
           fetchNotebookDetails();
           fetchLocalModels();
         }}
@@ -3341,6 +3336,8 @@ function Studio() {
         isOpen={critiqueModal.isOpen}
         onClose={() => setCritiqueModal(prev => ({ ...prev, isOpen: false }))}
         critiqueModal={critiqueModal}
+        onRegenerate={['critique', 'action_plan'].includes(critiqueModal.type)
+          ? () => handleRunStudioTool(critiqueModal.type, { force: true }) : undefined}
         onPinNote={handlePinNote}
         onShowToast={showToast}
         isDark={isDark}

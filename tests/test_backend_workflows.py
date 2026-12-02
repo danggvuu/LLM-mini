@@ -2,6 +2,7 @@ import asyncio
 import copy
 import io
 import json
+import threading
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -556,6 +557,105 @@ def test_learning_generation_provider_errors_never_save_placeholder(backend, kin
     with pytest.raises(RuntimeError, match="Provider unavailable"):
         operation()
     assert backend.sm.get_study_guide("safe-nb") is None
+
+
+@pytest.mark.parametrize("tool,method", [("critique", "generate_critique"), ("action-plan", "generate_action_plan")])
+def test_studio_reports_persist_and_cache_hits_skip_engine_startup(backend, monkeypatch, tool, method):
+    from src.api.routers import documents
+    add_source(backend)
+    calls = []
+    def generate(**kwargs):
+        calls.append(kwargs)
+        return {"content": "Saved report"}
+    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(**{method: generate})})
+    url = f"/api/notebooks/safe-nb/studio/{tool}"
+    payload = {"selected_documents": ["a.txt"]}
+    first = backend.client.post(url, json=payload)
+    assert first.status_code == 200 and first.json()["cached"] is False
+    # A fresh manager simulates a page/backend restart reading the same file.
+    monkeypatch.setattr(backend.deps, "session_manager", SessionManager(backend.sm.db_path))
+    def unexpected_engines(_):
+        raise AssertionError("Cached reports must not initialize AI/vector engines")
+    monkeypatch.setattr(documents, "get_notebook_engines", unexpected_engines)
+    second = backend.client.post(url, json=payload)
+    assert second.status_code == 200
+    assert second.json()["content"] == "Saved report" and second.json()["cached"] is True
+    assert len(calls) == 1
+
+
+def test_studio_report_refresh_selection_model_and_source_revision(backend, monkeypatch):
+    from src.api.routers import documents
+    add_source(backend)
+    add_source(backend, "b.txt", "Second source")
+    calls = []
+    def generate(**kwargs):
+        calls.append(kwargs)
+        return {"content": f"Report {len(calls)}"}
+    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(generate_critique=generate)})
+    url = "/api/notebooks/safe-nb/studio/critique"
+    def report(**body):
+        result = backend.client.post(url, json=body)
+        assert result.status_code == 200, result.text
+        return result.json()
+    assert report(selected_documents=["b.txt", "a.txt"])["content"] == "Report 1"
+    assert report(selected_documents=["a.txt", "b.txt"])["cached"] is True
+    assert report(selected_documents=["a.txt"], force_regenerate=True)["content"] == "Report 2"
+    assert report(selected_documents=["a.txt"], force_regenerate=True)["content"] == "Report 3"
+    assert report(selected_documents=["a.txt"])["content"] == "Report 3"
+    backend.sm.update_notebook_settings("safe-nb", model_name="another-model")
+    assert report(selected_documents=["a.txt"])["content"] == "Report 4"
+    add_source(backend, "a.txt", "Updated source")
+    assert report(selected_documents=["a.txt"])["content"] == "Report 5"
+    backend.sm.delete_document("safe-nb", "b.txt")
+    assert report(selected_documents=["a.txt"])["content"] == "Report 6"
+    assert len(calls) == 6
+
+
+def test_studio_reports_do_not_save_errors_or_stale_generations(backend, monkeypatch):
+    from src.api.routers import documents
+    add_source(backend)
+    attempts = []
+    def generate(**kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            return {"content": ""}
+        if len(attempts) == 2:
+            return {"content": "Valid report"}
+        add_source(backend, "a.txt", "Source changed during generation")
+        return {"content": "Stale report"}
+    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(generate_critique=generate)})
+    url = "/api/notebooks/safe-nb/studio/critique"
+    assert backend.client.post(url, json={}).status_code == 503
+    assert backend.client.post(url, json={}).json()["content"] == "Valid report"
+    assert backend.client.post(url, json={"force_regenerate": True}).status_code == 409
+    with backend.sm._get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM studio_reports").fetchone()[0] == 0
+
+
+def test_concurrent_studio_report_requests_generate_once(backend, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from src.api.routers import documents
+    add_source(backend)
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    def generate(**kwargs):
+        calls.append(True)
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"content": "Single generation"}
+    monkeypatch.setattr(documents, "get_notebook_engines", lambda _: {"critique": SimpleNamespace(generate_critique=generate)})
+    url = "/api/notebooks/safe-nb/studio/critique"
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(backend.client.post, url, json={})
+        try:
+            assert entered.wait(timeout=5)
+            second = executor.submit(backend.client.post, url, json={})
+        finally:
+            release.set()
+        responses = [first.result(timeout=5), second.result(timeout=5)]
+    assert all(response.status_code == 200 for response in responses)
+    assert sorted(response.json()["cached"] for response in responses) == [False, True]
+    assert len(calls) == 1
 
 
 def test_transcription_empty_audio_or_silence_not_success(backend, monkeypatch):

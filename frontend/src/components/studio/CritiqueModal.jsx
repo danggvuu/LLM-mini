@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ShieldAlert, Sparkles, ClipboardCheck, BookmarkPlus, Copy, X, Loader } from 'lucide-react';
+import { ShieldAlert, Sparkles, ClipboardCheck, BookmarkPlus, Copy, X, Loader, RefreshCw } from 'lucide-react';
 import MarkdownRenderer from '../MarkdownRenderer';
 import useDialog from '../../hooks/useDialog';
 import { getErrorMessage } from '../../lib/api';
@@ -8,6 +8,7 @@ export default function CritiqueModal({
   isOpen,
   onClose,
   critiqueModal,
+  onRegenerate,
   onPinNote,
   onShowToast,
   isDark = true
@@ -60,7 +61,14 @@ export default function CritiqueModal({
             <h3 className="font-bold text-sm truncate">{critiqueModal.title}</h3>
           </div>
           <div className="flex items-center gap-2">
-            {critiqueModal.content && !critiqueModal.loading && (
+            {onRegenerate && !critiqueModal.loading && (
+              <button type="button" onClick={onRegenerate} disabled={!!pending}
+                className="p-1.5 text-gray-400 hover:text-purple-400 rounded-lg hover:bg-white/10 transition flex items-center gap-1 text-xs cursor-pointer"
+                title="Yêu cầu AI tạo báo cáo mới">
+                <RefreshCw size={15} /> Tạo lại
+              </button>
+            )}
+            {critiqueModal.content && !critiqueModal.loading && !critiqueModal.error && (
               <>
                 {onPinNote && (
                   <button 
@@ -102,6 +110,7 @@ export default function CritiqueModal({
             <div className="flex flex-col items-center justify-center py-16 gap-3 text-gray-400">
               <Loader className="w-7 h-7 animate-spin text-purple-400" />
               <p className="text-xs">Đang đọc tài liệu và phân tích chuyên sâu...</p>
+              <p className="text-xs text-center px-4">Lần tạo đầu cần chờ AI. Báo cáo sẽ được lưu để mở lại nhanh.</p>
             </div>
           ) : (
             <MarkdownRenderer content={critiqueModal.content} isDark={isDark} />
