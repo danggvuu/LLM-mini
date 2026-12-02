@@ -19,7 +19,7 @@ router = APIRouter(tags=["System & Settings"])
 
 _SECRET_SETTING_KEYS = (
     "gemini_api_key", "openai_api_key", "groq_api_key", "openrouter_api_key",
-    "router9_api_key", "custom_api_key"
+    "router9_api_key", "custom_api_key", "opencode_api_key"
 )
 def public_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
     """Return settings needed by the UI without disclosing stored credentials."""
@@ -412,6 +412,8 @@ def test_connection_endpoint(req: TestConnectionRequest):
             api_key = settings.get("router9_api_key", "")
         elif req.provider == "custom":
             api_key = settings.get("custom_api_key", "")
+        elif req.provider == "opencode":
+            api_key = settings.get("opencode_api_key", "")
 
     if not base_url:
         if req.provider == "ollama":
@@ -422,6 +424,8 @@ def test_connection_endpoint(req: TestConnectionRequest):
             base_url = settings.get("router9_base_url", "http://localhost:20128/v1")
         elif req.provider == "custom":
             base_url = settings.get("custom_base_url", "")
+        elif req.provider == "opencode":
+            base_url = settings.get("opencode_base_url", "")
 
     return LLMEngine.test_connection(
         provider=req.provider,

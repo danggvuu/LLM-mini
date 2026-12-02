@@ -292,6 +292,11 @@ class LLMEngine:
 
         actual_base_url = base_url or self.base_url
 
+        if actual_provider == "opencode":
+            from src.llm.opencode_bridge import generate_opencode
+            yield from generate_opencode(prompt, system_prompt, actual_model, actual_key, actual_base_url)
+            return
+
         # 1. Xử lý Ollama Local
         if actual_provider == "ollama":
             url = (actual_base_url or self.default_ollama_url).rstrip("/")
@@ -469,6 +474,19 @@ class LLMEngine:
                             endpoint_url = endpoint_url[:-len("/chat/completions")] + "/responses"
                             use_responses = True
                             continue
+                        if (
+                            resp.status_code == 403 and isinstance(error, dict)
+                            and error.get("code") == "client_not_allowed"
+                        ):
+                            yield (
+                                "⚠️ Nhà cung cấp từ chối NotebookLM Mini (403, client_not_allowed). "
+                                "Dịch vụ này chỉ cho phép một số ứng dụng lập trình và không hỗ trợ "
+                                "ứng dụng chat bên thứ ba hoặc gọi API trực tiếp. "
+                                "Đổi Base URL hay chuyển sang Responses API không gỡ được giới hạn này. "
+                                "Hãy liên hệ nhà cung cấp để được cấp quyền dùng NotebookLM Mini, "
+                                "hoặc chọn dịch vụ API cho phép tích hợp ứng dụng."
+                            )
+                            return
                         error_text = resp.text.replace(actual_key, "[REDACTED]") if actual_key else resp.text
                         yield f"⚠️ Lỗi từ {actual_provider.upper()} ({resp.status_code}): {error_text}"
                         return

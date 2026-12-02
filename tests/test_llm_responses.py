@@ -154,6 +154,35 @@ def test_responses_http_error_does_not_retry_chat_or_another_responses_request(p
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("suffix", ["", "/responses"])
+def test_client_restriction_explains_provider_policy_without_retrying(provider, suffix):
+    calls, responses = provider
+    rejected = ProviderResponse(status=403, body={"error": {
+        "code": "client_not_allowed", "type": "permission_error", "message": "Blocked test-only-key",
+    }})
+    responses.append(rejected)
+    result = LLMEngine.test_connection(
+        "custom", "test-model", api_key="test-only-key", base_url=f"https://gateway.test/v1{suffix}",
+    )
+    assert result["success"] is False
+    assert "403, client_not_allowed" in result["message"]
+    assert "NotebookLM Mini" in result["message"]
+    assert "Responses API" in result["message"]
+    assert "test-only-key" not in result["message"]
+    assert len(calls) == 1
+    assert rejected.closed
+
+
+def test_unrelated_permission_error_keeps_provider_details(provider):
+    calls, responses = provider
+    responses.append(ProviderResponse(status=403, body={"error": {"code": "model_access_denied"}}))
+    result = LLMEngine.test_connection("custom", base_url="https://gateway.test/v1/responses")
+    assert result["success"] is False
+    assert "model_access_denied" in result["message"]
+    assert "client_not_allowed" not in result["message"]
+    assert len(calls) == 1
+
+
 def test_responses_failure_after_fallback_stops_after_two_requests(provider):
     calls, responses = provider
     responses.extend([

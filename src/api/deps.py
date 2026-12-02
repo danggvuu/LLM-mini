@@ -132,6 +132,9 @@ class SettingsPayload(BaseModel):
     custom_base_url: Optional[str] = None
     custom_api_key: Optional[str] = None
     custom_model: Optional[str] = None
+    opencode_base_url: Optional[str] = None
+    opencode_api_key: Optional[str] = None
+    opencode_model: Optional[str] = None
     clear_api_keys: Optional[List[str]] = None
 
 class TestConnectionRequest(BaseModel):
@@ -222,6 +225,8 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
             model_name = global_settings.get("groq_model", "llama-3.3-70b-versatile")
         elif provider == "openrouter":
             model_name = global_settings.get("openrouter_model", "deepseek/deepseek-r1")
+        elif provider == "opencode":
+            model_name = global_settings.get("opencode_model") or ""
         elif provider in {"custom", "lm_studio", "local_ai", "vllm", "hf_local"}:
             model_name = global_settings.get("custom_model") or "default"
         else:
@@ -245,6 +250,8 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
         base_url = nb_url or "https://api.groq.com/openai/v1"
     elif provider == "openrouter":
         base_url = nb_url or "https://openrouter.ai/api/v1"
+    elif provider == "opencode":
+        base_url = nb_url or global_settings.get("opencode_base_url") or ""
     else:
         base_url = nb_url or global_settings.get("custom_base_url") or ""
 
@@ -261,6 +268,8 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
         api_key = nb_key if (nb_provider == "openrouter" and nb_key) else global_settings.get("openrouter_api_key", "")
     elif provider == "custom":
         api_key = nb_key if same_provider and nb_key else global_settings.get("custom_api_key", "")
+    elif provider == "opencode":
+        api_key = nb_key if same_provider and nb_key else global_settings.get("opencode_api_key", "")
     else:
         api_key = ""
 

@@ -28,6 +28,19 @@ test('legacy credentials migrate to memory and disappear from persisted metadata
   assert.equal(getCustomModels()[0].api_key, 'private-key');
 });
 
+test('OpenCode CLI keys stay in page memory and are stripped from stored model metadata', t => {
+  const storage = mockStorage(t);
+  const model = {
+    id: 'opencode-model', provider: 'opencode', model_name: 'gpt-6.1-sol',
+    base_url: 'https://upstream.example/v1', api_key: 'session-key',
+  };
+  const [saved] = saveCustomModels([model]);
+  assert.equal(saved.api_key, 'session-key');
+  assert.equal(saved.requires_api_key, true);
+  assert.equal(storage.get('custom_ai_models').includes('session-key'), false);
+  assert.equal(getCustomModels()[0].api_key, 'session-key');
+});
+
 test('omitted keys survive edits in the same page while explicit clear removes them', t => {
   const storage = mockStorage(t);
   const model = { id: 'model', provider: 'custom', model_name: 'example', base_url: 'http://localhost:1234', api_key: 'private-key' };

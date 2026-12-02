@@ -10,6 +10,7 @@ const initialSettings = {
   openai_api_key: '', openai_api_key_configured: false, openai_model: 'gpt-4o-mini',
   groq_api_key: '', groq_api_key_configured: false, groq_model: 'llama-3.3-70b-versatile',
   openrouter_api_key: '', openrouter_api_key_configured: false, openrouter_model: 'deepseek/deepseek-r1',
+  opencode_model: '', opencode_base_url: '', opencode_api_key: '', opencode_api_key_configured: false,
   router9_base_url: 'http://localhost:20128/v1', router9_api_key: '', router9_api_key_configured: false, router9_model: 'claude-3-5-sonnet',
   custom_base_url: '', custom_api_key: '', custom_api_key_configured: false, custom_model: '',
 };
@@ -22,6 +23,7 @@ const providers = [
   { id: 'openai', title: 'OpenAI', tab: 'cloud', model: 'openai_model', key: 'openai_api_key', placeholder: 'gpt-4o-mini', href: 'https://platform.openai.com/api-keys' },
   { id: 'groq', title: 'Groq', tab: 'cloud', model: 'groq_model', key: 'groq_api_key', placeholder: 'llama-3.3-70b-versatile', href: 'https://console.groq.com/keys' },
   { id: 'openrouter', title: 'OpenRouter', tab: 'cloud', model: 'openrouter_model', key: 'openrouter_api_key', placeholder: 'deepseek/deepseek-r1', href: 'https://openrouter.ai/keys' },
+  { id: 'opencode', title: 'OpenCode CLI', tab: 'cloud', model: 'opencode_model', url: 'opencode_base_url', key: 'opencode_api_key', placeholder: 'gpt-6.1-sol', hint: 'Yêu cầu OpenCode CLI 2.3 trở lên trên máy chủ. Nhập Model ID upstream nguyên gốc và Base URL HTTP(S) kết thúc bằng /v1 hoặc /v1/responses. CLI chạy trong workspace cô lập, không được cấp quyền dùng công cụ; giao diện nhận kết quả sau khi CLI hoàn tất, không có token truyền trực tiếp. API key tùy chọn và có thể kế thừa key OpenCode đã lưu. Cần có quyền truy cập model tại upstream; việc cấu hình CLI không đảm bảo quyền truy cập.' },
   { id: 'custom', title: 'OpenAI-compatible tùy chỉnh', tab: 'cloud', model: 'custom_model', url: 'custom_base_url', key: 'custom_api_key', placeholder: 'Model ID của endpoint', hint: 'Nhập Base URL đầy đủ, thường kết thúc bằng /v1. Có thể để trống API key nếu server không yêu cầu.' },
 ];
 
@@ -37,6 +39,17 @@ function maskedSettings(data) {
     next[field] = '';
   }
   return next;
+}
+
+function isValidOpenCodeBaseUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol)
+      && !url.username && !url.password && !url.search && !url.hash
+      && ['/v1', '/v1/responses'].some(suffix => url.pathname.endsWith(suffix));
+  } catch {
+    return false;
+  }
 }
 
 export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark = true }) {
@@ -157,6 +170,10 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       setTestResult(previous => ({ ...previous, [provider.id]: { success: false, message: 'Nhập Base URL của endpoint tùy chỉnh trước khi kiểm tra.' } }));
       return;
     }
+    if (provider.id === 'opencode' && !isValidOpenCodeBaseUrl(settings.opencode_base_url.trim())) {
+      setTestResult(previous => ({ ...previous, [provider.id]: { success: false, message: 'OpenCode CLI yêu cầu Base URL HTTP(S) hợp lệ, không có thông tin đăng nhập và kết thúc bằng /v1 hoặc /v1/responses.' } }));
+      return;
+    }
     if (clearApiKeys.includes(provider.key)) {
       setTestResult(previous => ({ ...previous, [provider.id]: { success: false, message: 'Key đang được đánh dấu xóa. Lưu cài đặt hoặc giữ lại key trước khi kiểm tra.' } }));
       return;
@@ -198,14 +215,20 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       setActiveTab('cloud');
       return;
     }
-    for (const field of ['ollama_base_url', 'lm_studio_base_url', 'router9_base_url', 'custom_base_url']) {
+    if (selectedProvider.id === 'opencode' && !settings.opencode_base_url.trim()) {
+      setSaveError('OpenCode CLI yêu cầu Base URL upstream kết thúc bằng /v1 hoặc /v1/responses.');
+      setActiveTab('cloud');
+      return;
+    }
+    for (const field of ['ollama_base_url', 'lm_studio_base_url', 'router9_base_url', 'custom_base_url', 'opencode_base_url']) {
       const value = String(settings[field] || '').trim();
       if (!value) continue;
       try {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('invalid URL');
+        if (field === 'opencode_base_url' && !['/v1', '/v1/responses'].some(suffix => url.pathname.endsWith(suffix))) throw new Error('invalid OpenCode endpoint');
       } catch {
-        setSaveError('Endpoint phải là URL HTTP(S) đầy đủ, không chứa key hoặc thông tin đăng nhập.');
+        setSaveError(field === 'opencode_base_url' ? 'Base URL OpenCode CLI phải là URL HTTP(S) không chứa thông tin đăng nhập và kết thúc bằng /v1 hoặc /v1/responses.' : 'Endpoint phải là URL HTTP(S) đầy đủ, không chứa key hoặc thông tin đăng nhập.');
         setActiveTab(providers.find(provider => provider.url === field)?.tab || 'local');
         return;
       }
