@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 
 from src.llm.llm_client import LLMEngine
+from src.llm.opencode_bridge import find_opencode
 from src.api.deps import (
     get_session_manager,
     get_vector_store,
@@ -225,6 +226,7 @@ def get_llm_status():
         "openai": bool(app_settings.get("openai_api_key")),
         "groq": bool(app_settings.get("groq_api_key")),
         "openrouter": bool(app_settings.get("openrouter_api_key")),
+        "opencode": bool(app_settings.get("opencode_base_url") and app_settings.get("opencode_model") and find_opencode()),
     }
     ready = configured.get(provider, False)
     suggestions = {
@@ -236,6 +238,7 @@ def get_llm_status():
         "openai": "Nhập OPENAI_API_KEY trong Cài đặt",
         "groq": "Nhập GROQ_API_KEY trong Cài đặt",
         "openrouter": "Nhập OPENROUTER_API_KEY trong Cài đặt",
+        "opencode": "Cài OpenCode CLI 2.3 trở lên và nhập Model ID, Base URL trong mục OpenCode CLI ở Cài đặt",
     }
     return {
         "provider": provider,

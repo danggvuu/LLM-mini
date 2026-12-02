@@ -131,7 +131,7 @@ def test_llm_engine_routes_opencode_through_adapter(cli, monkeypatch):
 
 
 @pytest.mark.parametrize("blocked", [False, True])
-def test_real_opencode_cli_with_local_responses_provider(monkeypatch, blocked):
+def test_real_opencode_cli_with_local_responses_provider(monkeypatch, blocked, tmp_path):
     """Verify the installed CLI contract without a key or external model call."""
     import copy
     import threading
@@ -141,6 +141,8 @@ def test_real_opencode_cli_with_local_responses_provider(monkeypatch, blocked):
         pytest.skip("OpenCode CLI is not installed")
     calls = []
     outputs = []
+    sentinel = tmp_path / "quoted source.txt"
+    sentinel.write_text("LOCAL_FILE_MUST_NOT_BE_INCLUDED", encoding="utf-8")
     real_popen = subprocess.Popen
 
     def capture_popen(*args, **kwargs):
@@ -211,7 +213,7 @@ def test_real_opencode_cli_with_local_responses_provider(monkeypatch, blocked):
     try:
         def run():
             return "".join(bridge.generate_opencode(
-                "Reply with Bridge OK", "Return only the answer, without tools.", "test-model", "test-key",
+                f"Reply with Bridge OK. Quoted source reference: @{sentinel}", "Return only the answer, without tools.", "test-model", "test-key",
                 f"http://127.0.0.1:{server.server_port}/v1", timeout=30,
             ))
         if blocked:
@@ -223,6 +225,7 @@ def test_real_opencode_cli_with_local_responses_provider(monkeypatch, blocked):
         assert calls[-1][1]["model"] == "test-model"
         assert not calls[-1][1].get("tools")
         assert calls[-1][1].get("tool_choice") == "none"
+        assert "LOCAL_FILE_MUST_NOT_BE_INCLUDED" not in json.dumps(calls[-1][1])
         assert "CRITICAL - MAXIMUM STEPS" not in json.dumps(calls[-1][1])
         assert str(Path.cwd()) not in calls[-1][1].get("instructions", "")
     except Exception:
