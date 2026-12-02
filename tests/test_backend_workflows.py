@@ -660,7 +660,8 @@ def test_global_masked_key_save_preserves_secret(backend):
 
 
 @pytest.mark.parametrize("endpoint_suffix", ["", "/responses"])
-def test_custom_connection_uses_saved_settings_with_responses_api(backend, monkeypatch, endpoint_suffix):
+@pytest.mark.parametrize("operation", ["test-connection", "chat"])
+def test_custom_model_uses_responses_for_connection_and_chat(backend, monkeypatch, endpoint_suffix, operation):
     import requests
     from src.llm.llm_client import LLMEngine
 
@@ -688,15 +689,38 @@ def test_custom_connection_uses_saved_settings_with_responses_api(backend, monke
         return response
 
     monkeypatch.setattr(requests, "post", provider_post)
-    result = backend.client.post("/api/llm/test-connection", json={"provider": "custom", "model_name": "test-model"})
+    expected_key = "isolated-test-key"
+    if operation == "chat":
+        add_source(backend)
+        expected_key = "notebook-test-key"
+        backend.sm.update_notebook_settings(
+            "safe-nb", provider="custom", model_name="test-model", api_key=expected_key,
+            base_url=f"https://gateway.test/v1{endpoint_suffix}",
+        )
+        backend.sm.save_app_settings({"custom_base_url": "https://other-gateway.test/v1"})
+        monkeypatch.setattr(backend.deps, "llm_engine", LLMEngine())
+        monkeypatch.setattr(backend.deps, "search_engine", SimpleNamespace(retrieve=lambda *args, **kwargs: (
+            "[Source 1] Source knowledge", [{"content": "Source knowledge", "metadata": {"filename": "a.txt"}}],
+        )))
+        result = backend.client.post("/api/chat", json={
+            "query": "Question", "notebook_id": "safe-nb", "selected_documents": ["a.txt"],
+        })
+        events = [json.loads(line[6:]) for line in result.text.splitlines() if line.startswith("data: ")]
+        assert "".join(event["text"] for event in events if event["type"] == "chunk") == "OK"
+        assert next(event for event in events if event["type"] == "citations")["citations"][0]["filename"] == "a.txt"
+        assert backend.sm.get_chat_history("safe-nb")[-1]["content"] == "OK"
+        assert "Source knowledge" in calls[-1][1]["json"]["input"][0]["content"][0]["text"]
+        assert backend.sm.get_notebook("safe-nb")["base_url"] == f"https://gateway.test/v1{endpoint_suffix}"
+    else:
+        result = backend.client.post("/api/llm/test-connection", json={"provider": "custom", "model_name": "test-model"})
+        assert result.json()["success"] is True
+        assert result.json()["reply"] == "OK"
+        assert backend.sm.get_app_settings()["custom_base_url"] == f"https://gateway.test/v1{endpoint_suffix}"
     assert result.status_code == 200
-    assert result.json()["success"] is True
-    assert result.json()["reply"] == "OK"
     assert len(calls) == (1 if endpoint_suffix else 2)
-    assert all(kwargs["headers"]["Authorization"] == "Bearer isolated-test-key" for _, kwargs in calls)
+    assert all(kwargs["headers"]["Authorization"] == f"Bearer {expected_key}" for _, kwargs in calls)
     assert calls[-1][1]["json"]["model"] == "test-model"
-    assert "isolated-test-key" not in result.text
-    assert backend.sm.get_app_settings()["custom_base_url"] == f"https://gateway.test/v1{endpoint_suffix}"
+    assert expected_key not in result.text
 
 
 def test_source_change_during_podcast_synthesis_cannot_publish_stale_audio(backend, monkeypatch):
