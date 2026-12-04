@@ -23,9 +23,25 @@ echo          NotebookLM Mini - 1-Click Launcher (Windows)
 echo ========================================================================
 echo.
 
+REM Reopen the UI immediately if NotebookLM is already running.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\open_frontend.ps1" -CheckExisting
+if not errorlevel 1 goto :EXIT_OK
+
+set "UVICORN_RELOAD="
+if /i "%~1"=="--reload" set "UVICORN_RELOAD=--reload"
+
 REM -----------------------------------------------------------------------------
 REM 1. Find a compatible Python interpreter.
 REM -----------------------------------------------------------------------------
+REM Reuse the project environment first; Python installed by uv may not be on PATH.
+set "RUN_PY=%ROOT%.venv\Scripts\python.exe"
+if not exist "%RUN_PY%" goto :FIND_SYSTEM_PYTHON
+"%RUN_PY%" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+if errorlevel 1 goto :VENV_PYTHON_OLD
+echo [1/5] Python: existing project .venv
+goto :VENV_READY
+
+:FIND_SYSTEM_PYTHON
 set "SYSTEM_PY="
 set "SYSTEM_PY_ARGS="
 
@@ -131,8 +147,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$c=New-Object Net.So
 if not errorlevel 1 goto :PORT_IN_USE
 
 echo [5/5] Starting the backend at http://localhost:8000 ...
-start "NotebookLM Ready Check" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; 1..60 | %% { try { $r=Invoke-RestMethod http://127.0.0.1:8000/api/system/ready -TimeoutSec 2; if($r.ready){$ok=$true; break} } catch {}; Start-Sleep -Milliseconds 500 }; if($ok){Start-Process http://localhost:8000}"
-"%RUN_PY%" -m uvicorn src.api.api:app --host 127.0.0.1 --port 8000
+echo The browser will open automatically when the frontend is ready.
+echo Keep this window open. Press Ctrl+C to stop the application.
+start "NotebookLM Ready Check" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\open_frontend.ps1"
+"%RUN_PY%" -m uvicorn src.api.api:app --host 127.0.0.1 --port 8000 %UVICORN_RELOAD%
 if not errorlevel 1 goto :EXIT_OK
 goto :SERVER_FAILED
 
@@ -140,6 +158,18 @@ REM Build the frontend in a subroutine so pushd/popd always restore the root.
 :BUILD_FRONTEND
 pushd "%ROOT%frontend"
 if errorlevel 1 exit /b 1
+if not exist "node_modules\.bin\vite.cmd" (
+    echo Installing frontend dependencies...
+    if exist "package-lock.json" (
+        call npm ci
+    ) else (
+        call npm install
+    )
+    if errorlevel 1 (
+        popd
+        exit /b 1
+    )
+)
 call npm run build
 set "BUILD_EXIT=%ERRORLEVEL%"
 popd
@@ -200,6 +230,8 @@ pause
 endlocal & exit /b 1
 
 :PORT_IN_USE
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\open_frontend.ps1" -TimeoutSeconds 5
+if not errorlevel 1 goto :EXIT_OK
 echo.
 echo ERROR: Port 8000 is already in use. Stop the other service and try again.
 pause

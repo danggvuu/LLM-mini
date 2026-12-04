@@ -35,9 +35,8 @@ echo ❌ Lệnh không hợp lệ: %COMMAND%
 goto :CMD_HELP
 
 :CMD_DEV
-echo 🚀 Khởi chạy NotebookLM Mini ở chế độ Development (Reload, chỉ local)...
-python -m uvicorn src.api.api:app --host 127.0.0.1 --port 8000 --reload
-goto :EOF
+call "%~dp0run_windows.bat" --reload
+exit /b %ERRORLEVEL%
 
 :CMD_HEALTH
 echo 🔍 Đang chẩn đoán tình trạng hệ thống...

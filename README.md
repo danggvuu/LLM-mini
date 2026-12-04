@@ -9,6 +9,12 @@ Dự án cho phép bạn tải lên tài liệu cá nhân (PDF, DOCX, PPTX, HTML
 
 ---
 
+## Chạy trên Windows
+
+Nhấp đúp `run_windows.bat`. Launcher tự chuẩn bị môi trường Python, chạy backend và mở giao diện React tại `http://127.0.0.1:8000` khi ứng dụng sẵn sàng. Giữ cửa sổ terminal mở trong lúc sử dụng; nhấn `Ctrl+C` để dừng.
+
+Nếu ứng dụng đang chạy, nhấp đúp lại launcher để mở giao diện. Bản frontend trong `frontend/dist` được phục vụ cùng backend; nếu thiếu, launcher tự cài dependency bằng npm rồi build (cần Node.js). Lệnh `manage.bat dev` cũng tự mở giao diện và bật reload backend.
+
 ## Chạy bằng Docker
 
 ```bash
