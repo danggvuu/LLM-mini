@@ -13,7 +13,7 @@ import SystemHealthModal from '../components/SystemHealthModal';
 
 const providerModelFields = {
   ollama: 'default_model', lm_studio: 'custom_model', '9router': 'router9_model',
-  gemini: 'gemini_model', openai: 'openai_model', groq: 'groq_model', opencode: 'opencode_model',
+  gemini: 'gemini_model', openai: 'openai_model', groq: 'groq_model', opencode: 'opencode_model', opencode_desktop: 'opencode_desktop_model',
 };
 
 function Dashboard() {
@@ -112,7 +112,6 @@ function Dashboard() {
       setGlobalSettings(settings || {});
       const ollamaModels = models?.ollama?.models || [];
       setLocalModels(ollamaModels);
-      setSelectedModel(current => current || settings.default_model || ollamaModels[0]?.name || 'qwen2.5:3b');
     } catch (err) {
       console.error(err);
     }
@@ -202,6 +201,9 @@ function Dashboard() {
         label: `9Router: ${nb.model_name || 'Multi-model'}`,
         color: 'bg-orange-500/20 text-orange-400 border-orange-500/30'
       };
+    }
+    if (prov === 'opencode_desktop') {
+      return { label: `OpenCode App: ${nb.model_name || 'Mặc định'}`, color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' };
     }
     if (prov === 'gemini') {
       return {
@@ -609,6 +611,16 @@ function Dashboard() {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={provider === 'opencode_desktop'}
+                  onClick={() => {
+                    setProvider('opencode_desktop');
+                    setCustomKey('');
+                    setSelectedModel(globalSettings.opencode_desktop_model || '');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${provider === 'opencode_desktop' ? 'border-cyan-500 bg-cyan-500/10 text-cyan-300' : 'border-white/10 text-gray-400 hover:text-white'}`}
+                >OpenCode App</button>
+                <button
+                  type="button"
                   aria-pressed={provider === 'opencode'}
                   onClick={() => {
                     setProvider('opencode');
@@ -624,6 +636,10 @@ function Dashboard() {
               </div>
 
               {/* Model selection based on provider */}
+              {provider === 'opencode_desktop' && <div className="bg-black/30 p-3 rounded-xl border border-white/10 space-y-2">
+                <p className="text-xs text-cyan-300 font-medium">Dùng model đã cấu hình trong OpenCode App</p>
+                <p className="text-[11px] text-gray-400">Model: {selectedModel || 'Theo mặc định của app'}. Giữ OpenCode App mở. Bạn có thể chọn model khác trong Cài đặt AI → OpenCode App hoặc Quản lý model trong sổ tay.</p>
+              </div>}
               {provider === 'opencode' && (
                 <div className="bg-black/30 p-3 rounded-xl border border-white/10 space-y-2">
                   <label htmlFor="notebook-opencode-model" className="block text-xs text-cyan-300 font-medium">Model ID upstream qua OpenCode</label>

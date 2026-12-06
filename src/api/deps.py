@@ -150,6 +150,9 @@ class SettingsPayload(BaseModel):
     opencode_base_url: Optional[str] = None
     opencode_api_key: Optional[str] = None
     opencode_model: Optional[str] = None
+    opencode_desktop_url: Optional[str] = None
+    opencode_desktop_token: Optional[str] = None
+    opencode_desktop_model: Optional[str] = None
     clear_api_keys: Optional[List[str]] = None
 
 class TestConnectionRequest(BaseModel):
@@ -243,6 +246,8 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
             model_name = global_settings.get("openrouter_model", "deepseek/deepseek-r1")
         elif provider == "opencode":
             model_name = global_settings.get("opencode_model") or ""
+        elif provider == "opencode_desktop":
+            model_name = global_settings.get("opencode_desktop_model") or ""
         elif provider == "hf_local":
             model_name = settings.hf_model
         elif provider in {"custom", "lm_studio", "local_ai", "vllm"}:
@@ -270,6 +275,8 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
         base_url = nb_url or "https://openrouter.ai/api/v1"
     elif provider == "opencode":
         base_url = nb_url or global_settings.get("opencode_base_url") or ""
+    elif provider == "opencode_desktop":
+        base_url = nb_url or global_settings.get("opencode_desktop_url") or ""
     elif provider == "vllm":
         base_url = nb_url or settings.vllm_api_base
     else:
@@ -290,6 +297,11 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
         api_key = nb_key if same_provider and nb_key else global_settings.get("custom_api_key", "")
     elif provider == "opencode":
         api_key = nb_key if same_provider and nb_key else global_settings.get("opencode_api_key", "")
+    elif provider == "opencode_desktop":
+        saved_url = global_settings.get("opencode_desktop_url", "")
+        api_key = nb_key if same_provider and nb_key else (
+            global_settings.get("opencode_desktop_token", "") if not nb_url or nb_url.rstrip("/") == saved_url.rstrip("/") else ""
+        )
     elif provider == "vllm":
         api_key = nb_key if same_provider and nb_key else settings.vllm_api_key
     else:

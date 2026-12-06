@@ -27,7 +27,35 @@ manage.bat autostart off
 
 `on` tạo shortcut trong Startup của tài khoản Windows hiện tại, không cần quyền admin. Khi đăng nhập, ứng dụng chạy trong cửa sổ thu nhỏ; mở `http://localhost:8000` để sử dụng. `off` gỡ shortcut cho những lần đăng nhập sau. Đóng cửa sổ launcher để dừng ứng dụng đang chạy. Nếu đổi vị trí thư mục dự án, tắt startup trước khi di chuyển và bật lại ở vị trí mới.
 
-## Dùng API key qua OpenCode CLI
+## Dùng model trong OpenCode App
+
+Chọn **OpenCode App** để NotebookLM dùng model và tài khoản đã cấu hình trong **OpenCode Desktop**. Bạn gắn API key ở OpenCode App; phần kết nối Desktop của NotebookLM dùng API server của app và không chạy lệnh CLI để hỏi model.
+
+1. Mở OpenCode Desktop trên **cùng máy và tài khoản hệ điều hành** đang chạy NotebookLM. Thêm nhà cung cấp, API key và model trong app trước.
+2. Mở **Cài đặt AI → OpenCode App → Kết nối app & tải model** trong NotebookLM.
+3. Chọn một model từ danh sách, hoặc để **Theo model mặc định của OpenCode App**. Lựa chọn này theo model mặc định của server, không theo lựa chọn tạm trong từng cuộc trò chuyện của app.
+4. Bấm **Kiểm tra model qua app**, chọn **Nhà cung cấp mặc định → OpenCode App**, rồi **Lưu Cài Đặt**.
+5. Tạo sổ tay mới và chọn **OpenCode App**. Trong sổ tay cũ, mở **Quản lý & Tải Mô hình AI → OpenCode App**, rồi bấm **Chọn dùng** ở model mong muốn.
+
+Giữ OpenCode App mở khi dùng model. Kết nối này cần **Desktop chạy server v2 có API `/api/experimental/generate/text`**. Các bản Desktop dùng server v1 chưa được hỗ trợ bởi adapter này; tên/phiên bản Desktop có thể khác phiên bản server. Nếu giao diện báo thiếu API hoặc chưa tìm thấy kết nối, cập nhật Desktop sang bản dùng server v2 rồi kết nối lại.
+
+Mặc định, NotebookLM đọc đăng ký kết nối `service.json` theo giao thức discovery của OpenCode rồi kiểm tra PID/phiên bản server. Địa chỉ và mật khẩu có thể thay đổi sau khi app mở lại; chế độ tự tìm nhận đăng ký mới. Nếu bản app cung cấp địa chỉ server và mật khẩu hoặc link ghép nối local, mở **Kết nối thủ công** và nhập thông tin đó, rồi bấm **Kết nối app**. Đây là thông tin xác thực server của app, không phải API key của nhà cung cấp.
+
+Cấu hình tùy chọn trong `.env`:
+
+```dotenv
+RAG_LLM_PROVIDER=opencode_desktop
+# Để trống để tự tìm kết nối và dùng model mặc định của OpenCode App:
+RAG_OPENCODE_DESKTOP_URL=
+RAG_OPENCODE_DESKTOP_MODEL=
+RAG_OPENCODE_DESKTOP_TOKEN=
+# Nếu Desktop dùng thư mục state riêng, chỉ rõ đường dẫn đăng ký:
+# RAG_OPENCODE_DESKTOP_SERVICE_FILE=C:/Users/your-user/.local/state/opencode/service.json
+```
+
+Kết quả được trả về sau khi app tạo xong văn bản. Thay đổi model/API key trong OpenCode App áp dụng cho các yêu cầu tiếp theo; bấm tải lại danh sách model nếu vừa thêm hoặc bật model.
+
+## Tùy chọn OpenCode CLI đã có
 
 Ứng dụng gọi **OpenCode CLI thật** trên máy chạy backend. Adapter hiện hỗ trợ CLI **2.3+ thuộc nhánh 2.x** và endpoint upstream có **Responses API**.
 
@@ -58,7 +86,7 @@ docker compose up --build
 
 Mở `http://localhost:8000`. Compose chỉ publish cổng trên loopback của máy host; không đổi thành `0.0.0.0` nếu chưa cấu hình bảo vệ truy cập. Ollama phải chạy trên máy host để Docker kết nối qua `host.docker.internal:11434`. Nếu model embedding chưa có trong cache, mặc định ứng dụng không tải model âm thầm; bật `RAG_ALLOW_MODEL_DOWNLOAD=true` nếu muốn tải và lưu cache trong `model_cache/`.
 
-Docker image mặc định chưa kèm OpenCode CLI. Để dùng provider OpenCode trong Docker, cần cài CLI trong container; bản cài trên Windows host không được container tự sử dụng.
+Kết nối OpenCode App tự tìm server local dưới cùng tài khoản hệ điều hành; nên chạy NotebookLM trực tiếp trên máy Desktop cho chế độ này. Docker image mặc định chưa kèm OpenCode CLI cho tùy chọn CLI riêng.
 
 ## Chạy khi phát triển
 

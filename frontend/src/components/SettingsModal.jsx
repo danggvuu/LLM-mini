@@ -2,6 +2,7 @@ import { useState, useEffect, useEffectEvent, useRef } from 'react';
 import { X, Check, Server, Cpu, Cloud, RefreshCw, AlertCircle, Eye, EyeOff, ExternalLink } from 'lucide-react';
 import useDialog from '../hooks/useDialog';
 import { requestJson, getErrorMessage } from '../lib/api';
+import OpenCodeDesktopSettings from './OpenCodeDesktopSettings';
 
 const initialSettings = {
   default_provider: 'ollama', default_model: 'qwen2.5:3b',
@@ -11,11 +12,13 @@ const initialSettings = {
   groq_api_key: '', groq_api_key_configured: false, groq_model: 'llama-3.3-70b-versatile',
   openrouter_api_key: '', openrouter_api_key_configured: false, openrouter_model: 'deepseek/deepseek-r1',
   opencode_model: '', opencode_base_url: '', opencode_api_key: '', opencode_api_key_configured: false,
+  opencode_desktop_url: '', opencode_desktop_model: '', opencode_desktop_token: '', opencode_desktop_token_configured: false,
   router9_base_url: 'http://localhost:20128/v1', router9_api_key: '', router9_api_key_configured: false, router9_model: 'claude-3-5-sonnet',
   custom_base_url: '', custom_api_key: '', custom_api_key_configured: false, custom_model: '',
 };
 
 const providers = [
+  { id: 'opencode_desktop', title: 'OpenCode App', tab: 'opencode_app', model: 'opencode_desktop_model', url: 'opencode_desktop_url', key: 'opencode_desktop_token' },
   { id: 'ollama', title: 'Ollama', tab: 'local', model: 'default_model', url: 'ollama_base_url', scan: 'ollama', placeholder: 'qwen2.5:3b', href: 'https://ollama.com', hint: 'Mở Ollama và tải một model. Bạn có thể sửa endpoint rồi kiểm tra trực tiếp, kể cả khi quét chưa tìm thấy dịch vụ.' },
   { id: 'lm_studio', title: 'LM Studio / vLLM / LocalAI', tab: 'local', model: 'custom_model', url: 'lm_studio_base_url', scan: 'lm_studio', placeholder: 'local-model', hint: 'Nạp model và bật Local Server. Tên model này cũng được dùng cho cấu hình OpenAI-compatible tùy chỉnh.' },
   { id: '9router', title: '9Router AI Gateway', tab: '9router', model: 'router9_model', url: 'router9_base_url', key: 'router9_api_key', scan: 'router9', placeholder: 'kr/claude-sonnet-4.5', href: 'https://github.com/9router/9router', hint: 'Nhập endpoint và Model ID do gateway cung cấp. API key có thể để trống nếu gateway không yêu cầu.' },
@@ -63,6 +66,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
   const [opencodeStatus, setOpencodeStatus] = useState(null);
   const [checkingOpenCode, setCheckingOpenCode] = useState(false);
   const [opencodeError, setOpencodeError] = useState('');
+  const [desktopStatus, setDesktopStatus] = useState(null);
+  const [connectingDesktop, setConnectingDesktop] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [scanError, setScanError] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -74,6 +79,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
   const settingsController = useRef(null);
   const scanController = useRef(null);
   const opencodeController = useRef(null);
+  const desktopController = useRef(null);
   const actionController = useRef(null);
   const pendingRef = useRef(false);
 
@@ -145,6 +151,40 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     }
   };
 
+  const connectDesktop = async pairingLink => {
+    if (pendingRef.current || !settingsLoaded) return false;
+    pendingRef.current = true;
+    desktopController.current?.abort();
+    const controller = new AbortController();
+    desktopController.current = controller;
+    setConnectingDesktop(true);
+    setTestResult({});
+    try {
+      const result = await requestJson('/api/llm/opencode-desktop/connect', {
+        method: 'POST', signal: controller.signal,
+        body: JSON.stringify({ url: settings.opencode_desktop_url.trim(), token: settings.opencode_desktop_token.trim(), pairing_url: pairingLink }),
+      });
+      if (controller.signal.aborted) return false;
+      if (typeof result?.connected !== 'boolean') throw new Error('App chưa trả về kết quả kết nối.');
+      setDesktopStatus(result);
+      if (result.connected && result.settings) {
+        setSettings(previous => ({ ...previous,
+          opencode_desktop_url: result.settings.opencode_desktop_url || '',
+          opencode_desktop_token: '', opencode_desktop_token_configured: Boolean(result.settings.opencode_desktop_token_configured),
+        }));
+      }
+      return result.connected;
+    } catch (error) {
+      if (!controller.signal.aborted) setDesktopStatus({ connected: false, models: [], message: getErrorMessage(error, 'Không kết nối được OpenCode App.') });
+      return false;
+    } finally {
+      if (!controller.signal.aborted) {
+        setConnectingDesktop(false);
+        pendingRef.current = false;
+      }
+    }
+  };
+
   const openModal = useEffectEvent(() => {
     pendingRef.current = false;
     setSaving(false);
@@ -154,6 +194,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     setClearApiKeys([]);
     setTestResult({});
     setSettings(initialSettings);
+    setDesktopStatus(null);
+    setConnectingDesktop(false);
     void loadSettings();
     void scanLocalModels();
     void checkOpenCode();
@@ -166,6 +208,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       settingsController.current?.abort();
       scanController.current?.abort();
       opencodeController.current?.abort();
+      desktopController.current?.abort();
       actionController.current?.abort();
     };
   }, [isOpen]);
@@ -175,6 +218,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     setTestResult({});
     setSaveError('');
     if (apiKeyFields.includes(field)) setClearApiKeys(previous => previous.filter(key => key !== field));
+    if (field === 'opencode_desktop_url' || field === 'opencode_desktop_token') setDesktopStatus(null);
   };
 
   const toggleClearKey = field => {
@@ -188,7 +232,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
   const handleTestConnection = async provider => {
     if (pendingRef.current || !settingsLoaded) return;
     const modelName = String(settings[provider.model] || '').trim();
-    if (!modelName) {
+    if (!modelName && provider.id !== 'opencode_desktop') {
       setTestResult(previous => ({ ...previous, [provider.id]: { success: false, message: 'Nhập Model ID trước khi kiểm tra kết nối.' } }));
       return;
     }
@@ -212,7 +256,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     try {
       const result = await requestJson('/api/llm/test-connection', {
         method: 'POST', signal: controller.signal,
-        body: JSON.stringify({ provider: provider.id, model_name: modelName, api_key: provider.key ? settings[provider.key]?.trim() : undefined, base_url: provider.url ? (settings[provider.url]?.trim() || initialSettings[provider.url]) : undefined }),
+        body: JSON.stringify({ provider: provider.id, model_name: provider.id === 'opencode_desktop' ? modelName || 'default' : modelName, api_key: provider.key ? settings[provider.key]?.trim() : undefined, base_url: provider.url ? (settings[provider.url]?.trim() || initialSettings[provider.url]) : undefined }),
       });
       if (controller.signal.aborted) return;
       if (typeof result?.success !== 'boolean') throw new Error('Máy chủ chưa trả về kết quả kiểm tra.');
@@ -231,7 +275,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     if (pendingRef.current || !settingsLoaded || loadingSettings) return;
     setSaveError('');
     const selectedProvider = providers.find(provider => provider.id === settings.default_provider || (settings.default_provider === 'local_ai' && provider.id === 'lm_studio'));
-    if (!selectedProvider || !String(settings[selectedProvider.model] || '').trim()) {
+    if (!selectedProvider || (selectedProvider.id !== 'opencode_desktop' && !String(settings[selectedProvider.model] || '').trim())) {
       setSaveError('Chọn nhà cung cấp mặc định và nhập Model ID tương ứng trước khi lưu.');
       if (selectedProvider) setActiveTab(selectedProvider.tab);
       return;
@@ -246,15 +290,16 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       setActiveTab('opencode');
       return;
     }
-    for (const field of ['ollama_base_url', 'lm_studio_base_url', 'router9_base_url', 'custom_base_url', 'opencode_base_url']) {
+    for (const field of ['ollama_base_url', 'lm_studio_base_url', 'router9_base_url', 'custom_base_url', 'opencode_base_url', 'opencode_desktop_url']) {
       const value = String(settings[field] || '').trim();
       if (!value) continue;
       try {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('invalid URL');
         if (field === 'opencode_base_url' && !isValidOpenCodeBaseUrl(value)) throw new Error('invalid OpenCode endpoint');
+        if (field === 'opencode_desktop_url' && (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || !url.port || !['', '/'].includes(url.pathname))) throw new Error('invalid Desktop URL');
       } catch {
-        setSaveError(field === 'opencode_base_url' ? 'Base URL OpenCode CLI phải là URL HTTP(S) của API, không chứa key, query string hoặc /models.' : 'Endpoint phải là URL HTTP(S) đầy đủ, không chứa key hoặc thông tin đăng nhập.');
+        setSaveError(field === 'opencode_desktop_url' ? 'Nhập địa chỉ server local của OpenCode App, ví dụ http://127.0.0.1:49374. Không nhập API upstream hoặc /v1.' : field === 'opencode_base_url' ? 'Base URL OpenCode CLI phải là URL HTTP(S) của API, không chứa key, query string hoặc /models.' : 'Endpoint phải là URL HTTP(S) đầy đủ, không chứa key hoặc thông tin đăng nhập.');
         setActiveTab(providers.find(provider => provider.url === field)?.tab || 'local');
         return;
       }
@@ -267,7 +312,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     try {
       const payload = { clear_api_keys: clearApiKeys };
       for (const [field, value] of Object.entries(settings)) {
-        if (field.endsWith('_api_key_configured')) continue;
+        if (field.endsWith('_configured')) continue;
         if (apiKeyFields.includes(field) && !String(value || '').trim()) continue;
         payload[field] = typeof value === 'string' ? value.trim() : value;
         if (field.endsWith('_base_url') && initialSettings[field] && !payload[field]) payload[field] = initialSettings[field];
@@ -294,7 +339,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
 
   if (!isOpen) return null;
 
-  const busy = loadingSettings || saving || Boolean(testingProvider);
+  const busy = loadingSettings || saving || Boolean(testingProvider) || connectingDesktop;
   const muted = isDark ? 'text-gray-400' : 'text-slate-600';
   const border = isDark ? 'border-white/10' : 'border-slate-200';
   const input = `w-full min-w-0 rounded-xl border px-3 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 ${isDark ? 'bg-[#121316] border-white/15 text-white' : 'bg-white border-slate-300 text-slate-900'}`;
@@ -311,7 +356,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
 
         <nav aria-label="Nhóm nhà cung cấp AI" className={`flex overflow-x-auto shrink-0 border-b px-2 sm:px-5 ${border}`}>
           {[
-            ['local', Server, 'AI trên máy'], ['opencode', Cpu, 'OpenCode CLI'], ['9router', Cpu, '9Router Gateway'], ['cloud', Cloud, 'Cloud / API'],
+            ['opencode_app', Cpu, 'OpenCode App'], ['local', Server, 'AI trên máy'], ['opencode', Cpu, 'OpenCode CLI'], ['9router', Cpu, '9Router Gateway'], ['cloud', Cloud, 'Cloud / API'],
           ].map(([tab, Icon, label]) => <button key={tab} onClick={() => setActiveTab(tab)} aria-pressed={activeTab === tab} className={`py-3 px-3 text-xs font-semibold border-b-2 flex items-center gap-2 shrink-0 ${activeTab === tab ? `border-blue-500 ${isDark ? 'text-blue-400' : 'text-blue-700'}` : `border-transparent ${muted}`}`}><Icon size={15} />{label}</button>)}
         </nav>
 
@@ -333,6 +378,10 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
             {(activeTab === 'local' || activeTab === '9router') && <div className="space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><p role="status" className={`text-xs ${muted}`}>{scanning ? 'Đang quét dịch vụ trên máy...' : 'Lần quét dùng các endpoint đã lưu trong Cài đặt.'}</p><button type="button" onClick={scanLocalModels} disabled={scanning || busy} className={`${secondaryButton} flex items-center gap-1.5`}><RefreshCw size={13} className={scanning ? 'animate-spin' : ''} />Quét lại</button></div>{scanError && <p role="alert" className={`text-xs ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>{scanError} Bạn vẫn có thể nhập endpoint và kiểm tra trực tiếp.</p>}</div>}
 
             {providers.filter(provider => provider.tab === activeTab).map(provider => {
+              if (provider.id === 'opencode_desktop') return <OpenCodeDesktopSettings key={provider.id}
+                settings={settings} onChange={changeSetting} onConnect={connectDesktop}
+                onTest={() => handleTestConnection(provider)} status={desktopStatus} busy={busy}
+                connecting={connectingDesktop} testing={testingProvider === provider.id} result={testResult[provider.id]} isDark={isDark} />;
               const detected = localStatus?.[provider.scan];
               const scannedModels = Array.isArray(detected?.models)
                 ? detected.models.map(model => typeof model === 'string' ? model : model?.name || model?.id).filter(Boolean) : [];

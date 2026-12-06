@@ -34,10 +34,11 @@ class Settings(BaseSettings):
     # LLM Providers Configuration
     llm_provider: Literal[
         "hf_local", "ollama", "lm_studio", "local_ai", "9router", "gemini",
-        "openai", "groq", "openrouter", "custom", "vllm", "opencode"
+        "openai", "groq", "openrouter", "custom", "vllm", "opencode", "opencode_desktop"
     ] = "ollama"
     llm_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     opencode_bin: Optional[str] = None
+    opencode_desktop_service_file: Optional[str] = None
 
     # Local Hugging Face Model Parameters
     hf_model: str = "Qwen/Qwen2.5-1.5B-Instruct"

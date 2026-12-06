@@ -856,6 +856,84 @@ def test_readiness_identifies_notebooklm_for_windows_launcher(backend):
     assert response.json()["database"] is True
 
 
+def test_desktop_connect_discovers_app_without_importing_keys(backend, monkeypatch):
+    from src.api.routers import system
+    backend.sm.save_app_settings({"opencode_api_key": "cli-secret", "opencode_desktop_url": "http://127.0.0.1:49374", "opencode_desktop_token": "old-token"})
+    def status(url, token):
+        assert (url, token) == ("", "")
+        return {"connected": True, "ready": True, "models": [{"id": "app/model", "name": "App model", "provider": "app"}], "default_model": "app/model"}
+    monkeypatch.setattr(system, "get_desktop_status", status)
+    response = backend.client.post("/api/llm/opencode-desktop/connect", json={})
+    assert response.status_code == 200 and response.json()["connected"] is True
+    assert "cli-secret" not in response.text and "old-token" not in response.text
+    saved = backend.sm.get_app_settings()
+    assert (saved["opencode_desktop_url"], saved["opencode_desktop_token"]) == ("", "")
+    assert saved["opencode_api_key"] == "cli-secret"
+
+
+def test_desktop_pairing_saves_only_connection_token_and_masks_it(backend, monkeypatch):
+    from src.api.routers import system
+    monkeypatch.setattr(system, "redeem_pairing_link", lambda link: ("http://127.0.0.1:49374", "pairing-secret"))
+    monkeypatch.setattr(system, "get_desktop_status", lambda url, token: {"connected": True, "ready": True, "models": []})
+    response = backend.client.post("/api/llm/opencode-desktop/connect", json={"pairing_url": "http://127.0.0.1:49374/auth/connect/test-link"})
+    assert response.json()["settings"]["opencode_desktop_token_configured"] is True
+    assert "pairing-secret" not in response.text
+    public = backend.client.get("/api/settings")
+    assert public.json()["opencode_desktop_token"] == ""
+    assert "pairing-secret" not in public.text
+    backend.client.post("/api/settings", json={"opencode_desktop_token": ""})
+    assert backend.sm.get_app_settings()["opencode_desktop_token"] == "pairing-secret"
+    backend.client.post("/api/settings", json={"clear_api_keys": ["opencode_desktop_token"]})
+    assert backend.sm.get_app_settings()["opencode_desktop_token"] == ""
+
+
+def test_desktop_connection_does_not_reuse_saved_token_for_another_server(backend, monkeypatch):
+    from src.api.routers import system
+    backend.sm.save_app_settings({"opencode_desktop_url": "http://127.0.0.1:49374", "opencode_desktop_token": "old-secret"})
+    def status(url, token):
+        assert url == "http://127.0.0.1:28894" and token == ""
+        return {"connected": False, "ready": False, "models": []}
+    monkeypatch.setattr(system, "get_desktop_status", status)
+    result = backend.client.post("/api/llm/opencode-desktop/connect", json={"url": "http://127.0.0.1:28894"})
+    assert result.json()["connected"] is False
+    assert backend.sm.get_app_settings()["opencode_desktop_token"] == "old-secret"
+    backend.client.post("/api/settings", json={"opencode_desktop_url": "http://127.0.0.1:28894"})
+    assert backend.sm.get_app_settings()["opencode_desktop_token"] == ""
+
+
+def test_desktop_chat_and_connection_use_app_model_and_connection_not_cli_key(backend, monkeypatch):
+    from src.llm.llm_client import LLMEngine
+    add_source(backend)
+    backend.sm.save_app_settings({"opencode_desktop_model": "app/model", "opencode_desktop_url": "http://127.0.0.1:49374", "opencode_desktop_token": "server-secret", "opencode_api_key": "unrelated-upstream-key"})
+    backend.sm.update_notebook_settings("safe-nb", provider="opencode_desktop", model_name="", base_url="", api_key="")
+    calls = []
+    def generate(prompt, system_prompt, model, token, url):
+        assert (model, token, url) == ("app/model", "server-secret", "http://127.0.0.1:49374")
+        calls.append(prompt)
+        yield "App answer [1]"
+    monkeypatch.setattr("src.llm.opencode_desktop.generate_desktop", generate)
+    monkeypatch.setattr(backend.deps, "llm_engine", LLMEngine())
+    monkeypatch.setattr(backend.deps, "search_engine", SimpleNamespace(retrieve=lambda *args, **kwargs: (
+        "[Source 1] Source knowledge", [{"content": "Source knowledge", "metadata": {"filename": "a.txt"}}],
+    )))
+    connection = backend.client.post("/api/llm/test-connection", json={"provider": "opencode_desktop"})
+    assert connection.json()["success"] is True
+    chat = backend.client.post("/api/chat", json={"query": "Question", "notebook_id": "safe-nb"})
+    assert "App answer [1]" in chat.text
+    assert "server-secret" not in chat.text and "unrelated-upstream-key" not in chat.text
+    assert "Source knowledge" in calls[-1]
+    assert backend.sm.get_chat_history("safe-nb")[-1]["status"] == "completed"
+
+
+def test_desktop_health_uses_app_connection(backend, monkeypatch):
+    from src.api.routers import system
+    backend.sm.save_app_settings({"default_provider": "opencode_desktop"})
+    monkeypatch.setattr(system, "get_desktop_status", lambda *args: {"connected": True, "ready": True, "models": [], "message": "App ready"})
+    monkeypatch.setattr(system.LLMEngine, "get_available_local_models", lambda **kwargs: {})
+    assert backend.client.get("/api/llm/status").json()["ready"] is True
+    assert backend.client.get("/api/system/health").json()["components"]["llm"]["active_provider_ready"] is True
+
+
 @pytest.mark.parametrize("notebook_override", [False, True])
 def test_opencode_chat_resolves_credentials_and_preserves_citations(backend, monkeypatch, notebook_override):
     from src.llm.llm_client import LLMEngine

@@ -293,6 +293,11 @@ class LLMEngine:
 
         actual_base_url = base_url or self.base_url
 
+        if actual_provider == "opencode_desktop":
+            from src.llm.opencode_desktop import generate_desktop
+            yield from generate_desktop(prompt, system_prompt, actual_model, actual_key, actual_base_url or "")
+            return
+
         if actual_provider == "opencode":
             from src.llm.opencode_bridge import generate_opencode
             yield from generate_opencode(prompt, system_prompt, actual_model, actual_key, actual_base_url)

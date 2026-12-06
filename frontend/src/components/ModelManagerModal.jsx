@@ -16,6 +16,7 @@ export default function ModelManagerModal({
   const [recommendations, setRecommendations] = useState([]);
   const [localModels, setLocalModels] = useState([]);
   const [ollamaAvailable, setOllamaAvailable] = useState(null);
+  const [desktopStatus, setDesktopStatus] = useState(null);
   const [loadingScan, setLoadingScan] = useState(true);
   const [scanError, setScanError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -76,10 +77,12 @@ export default function ModelManagerModal({
     const results = await Promise.allSettled([
       requestJson('/api/llm/recommendations', { signal: controller.signal }),
       requestJson('/api/llm/local-models', { signal: controller.signal }),
+      requestJson('/api/llm/opencode-desktop/status', { signal: controller.signal }),
     ]);
     if (controller.signal.aborted) return;
     const errors = [];
-    const [recommended, local] = results;
+    const [recommended, local, desktop] = results;
+    setDesktopStatus(desktop.status === 'fulfilled' ? desktop.value : { connected: false, models: [], message: getErrorMessage(desktop.reason, 'Không kiểm tra được OpenCode App.') });
     if (recommended.status === 'fulfilled' && Array.isArray(recommended.value?.recommendations)) {
       setRecommendations(recommended.value.recommendations);
     } else {
@@ -98,7 +101,7 @@ export default function ModelManagerModal({
   };
 
   const openModal = useEffectEvent(() => {
-    setActiveTab(initialTab);
+    setActiveTab(activeNotebook?.provider === 'opencode_desktop' ? 'opencode_app' : initialTab);
     setActionError('');
     setNotice('');
     setPendingAction(null);
@@ -314,7 +317,7 @@ export default function ModelManagerModal({
 
         <nav aria-label="Các nhóm model" className={`flex shrink-0 overflow-x-auto border-b px-2 sm:px-4 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
           {[
-            ['recommend', Sparkles, 'Gợi ý tải'], ['installed', HardDrive, `Model trên máy (${localModels.length})`], ['add_custom', Plus, 'Model tùy chỉnh'],
+            ['opencode_app', Cpu, 'OpenCode App'], ['recommend', Sparkles, 'Gợi ý tải'], ['installed', HardDrive, `Model trên máy (${localModels.length})`], ['add_custom', Plus, 'Model tùy chỉnh'],
           ].map(([tab, Icon, label]) => (
             <button key={tab} onClick={() => setActiveTab(tab)} aria-pressed={activeTab === tab}
               className={`shrink-0 py-3 px-3 text-xs font-medium border-b-2 flex items-center gap-1.5 ${activeTab === tab ? `border-green-500 ${isDark ? 'text-green-400' : 'text-green-700'}` : `border-transparent ${muted}`}`}>
@@ -330,6 +333,20 @@ export default function ModelManagerModal({
           {notice && <p role="status" className={`text-xs ${muted}`}>{notice}</p>}
           {testResult && <div role="status" className={`p-3 rounded-xl border text-xs break-words ${testResult.success ? isDark ? 'bg-green-500/10 border-green-500/30 text-green-200' : 'bg-green-50 border-green-300 text-green-900' : isDark ? 'bg-rose-500/10 border-rose-500/30 text-rose-200' : 'bg-rose-50 border-rose-300 text-rose-900'}`}><strong>{testResult.model}: </strong>{testResult.message || (testResult.success ? 'Model đã phản hồi khi kiểm tra.' : 'Kiểm tra thất bại. Kiểm tra endpoint, key và tên model rồi thử lại.')}</div>}
           {pendingAction && <p role="status" className={`text-xs flex items-center gap-2 ${muted}`}><Loader size={14} className="animate-spin" />{selecting ? 'Đang lưu lựa chọn model...' : 'Đang kiểm tra phản hồi từ model...'}</p>}
+
+          {activeTab === 'opencode_app' && <section aria-label="Model từ OpenCode App" className="space-y-3">
+            <p className={`text-xs leading-relaxed ${muted}`}>Mở OpenCode Desktop và gắn model/API key trong app. Chọn model bên dưới để dùng cho sổ tay này. Cần app dùng server v2 có API tạo văn bản; có thể kết nối thủ công trong Cài đặt AI → OpenCode App.</p>
+            <p role="status" className={`text-xs leading-relaxed ${muted}`}>{loadingScan ? 'Đang tìm OpenCode App...' : desktopStatus?.message}</p>
+            <button type="button" onClick={loadAllData} disabled={loadingScan || busy} className={secondaryButton}>Tải lại model từ app</button>
+            {desktopStatus?.connected && <div className={`p-3.5 border rounded-xl space-y-2 ${card}`}>
+              <p className="text-sm font-semibold">Theo model mặc định của app</p>
+              <button disabled={busy || loadingScan} onClick={() => runModelAction({ provider: 'opencode_desktop', model_name: 'default' }, 'select')} className={secondaryButton}>Dùng mặc định của app</button>
+            </div>}
+            {(desktopStatus?.models || []).map(model => <div key={model.id} className={`p-3.5 border rounded-xl space-y-2 ${card}`}>
+              <p className="text-sm font-semibold">{model.name}</p><p className={`text-[11px] break-all ${muted}`}>{model.id}</p>
+              <div className="flex gap-2"><button disabled={busy || loadingScan} onClick={() => runModelAction({ provider: 'opencode_desktop', model_name: model.id }, 'test')} className={secondaryButton}>Kiểm tra</button><button disabled={busy || loadingScan || (currentProvider === 'opencode_desktop' && currentModel === model.id)} onClick={() => runModelAction({ provider: 'opencode_desktop', model_name: model.id }, 'select')} className={secondaryButton}>{currentProvider === 'opencode_desktop' && currentModel === model.id ? 'Đang dùng' : 'Chọn dùng'}</button></div>
+            </div>)}
+          </section>}
 
           {keyRequest && (
             <div className={`p-4 rounded-xl border space-y-3 ${isDark ? 'bg-purple-500/10 border-purple-500/30' : 'bg-purple-50 border-purple-200'}`}>

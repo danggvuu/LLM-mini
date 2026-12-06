@@ -4,9 +4,11 @@ import logging
 from typing import Dict, Any
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from src.llm.llm_client import LLMEngine
 from src.llm.opencode_bridge import get_opencode_status
+from src.llm.opencode_desktop import get_desktop_status, redeem_pairing_link, OpenCodeDesktopError
 from src.api.deps import (
     get_session_manager,
     get_vector_store,
@@ -20,7 +22,7 @@ router = APIRouter(tags=["System & Settings"])
 
 _SECRET_SETTING_KEYS = (
     "gemini_api_key", "openai_api_key", "groq_api_key", "openrouter_api_key",
-    "router9_api_key", "custom_api_key", "opencode_api_key"
+    "router9_api_key", "custom_api_key", "opencode_api_key", "opencode_desktop_token"
 )
 def public_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
     """Return settings needed by the UI without disclosing stored credentials."""
@@ -50,6 +52,42 @@ def _opencode_status(app_settings):
 @router.get("/api/llm/opencode/status")
 def opencode_status_endpoint():
     return _opencode_status(get_session_manager().get_app_settings())
+
+
+def _desktop_status(app_settings):
+    return get_desktop_status(app_settings.get("opencode_desktop_url", ""), app_settings.get("opencode_desktop_token", ""))
+
+
+class DesktopConnectionPayload(BaseModel):
+    url: str = Field(default="", max_length=2048)
+    token: str = Field(default="", max_length=4096)
+    pairing_url: str = Field(default="", max_length=4096)
+
+
+@router.get("/api/llm/opencode-desktop/status")
+def desktop_status_endpoint():
+    return _desktop_status(get_session_manager().get_app_settings())
+
+
+@router.post("/api/llm/opencode-desktop/connect")
+def desktop_connect_endpoint(payload: DesktopConnectionPayload):
+    sm = get_session_manager()
+    saved = sm.get_app_settings()
+    url, token = payload.url.strip(), payload.token.strip()
+    if payload.pairing_url.strip():
+        try:
+            url, token = redeem_pairing_link(payload.pairing_url)
+        except OpenCodeDesktopError as exc:
+            return {"connected": False, "ready": False, "models": [], "message": str(exc)}
+    elif url and not token and url.rstrip("/") == saved.get("opencode_desktop_url", "").rstrip("/"):
+        token = saved.get("opencode_desktop_token", "")
+    status = get_desktop_status(url, token)
+    if status["connected"]:
+        # Empty URL keeps automatic discovery, including fresh passwords and
+        # ports after Desktop restarts. No provider API key is imported.
+        sm.save_app_settings({"opencode_desktop_url": url, "opencode_desktop_token": token if url else ""})
+        status["settings"] = public_settings(sm.get_app_settings())
+    return status
 
 
 @router.get("/api/system/ready")
@@ -138,6 +176,7 @@ def system_health_check():
         ollama_models = [m.get("name") for m in local_scan.get("ollama", {}).get("models", [])]
         has_gemini = bool(settings.get("gemini_api_key"))
         opencode = _opencode_status(settings)
+        desktop = _desktop_status(settings)
         configured_provider = (settings.get("default_provider") or "ollama").lower()
         provider_available = {
             "ollama": ollama_up,
@@ -150,6 +189,7 @@ def system_health_check():
             "openrouter": bool(settings.get("openrouter_api_key")),
             "custom": bool(settings.get("custom_base_url")),
             "opencode": opencode["ready"],
+            "opencode_desktop": desktop["ready"],
         }.get(configured_provider, False)
 
         llm_status = "healthy" if provider_available else "warning"
@@ -166,6 +206,8 @@ def system_health_check():
             llm_msg.append("9Router khả dụng")
         if configured_provider == "opencode":
             llm_msg.append(opencode["message"])
+        if configured_provider == "opencode_desktop":
+            llm_msg.append(desktop["message"])
         if not provider_available:
             llm_msg.append(f"Provider mặc định '{configured_provider}' chưa sẵn sàng")
 
@@ -180,6 +222,7 @@ def system_health_check():
             "active_provider": configured_provider,
             "active_provider_ready": provider_available,
             "opencode": opencode,
+            "opencode_desktop": desktop,
             "provider_status": {
                 "ollama": ollama_up,
                 "lm_studio": lm_studio_up,
@@ -190,6 +233,7 @@ def system_health_check():
                 "openrouter": bool(settings.get("openrouter_api_key")),
                 "custom": bool(settings.get("custom_base_url")),
                 "opencode": opencode["ready"],
+                "opencode_desktop": desktop["ready"],
             }
         }
         if not provider_available:
@@ -236,6 +280,7 @@ def get_llm_status():
         router9_url=app_settings.get("router9_base_url", "http://localhost:20128/v1"),
     )
     opencode = _opencode_status(app_settings)
+    desktop = _desktop_status(app_settings)
     configured = {
         "ollama": bool(scan.get("ollama", {}).get("available")),
         "lm_studio": bool(scan.get("lm_studio", {}).get("available")),
@@ -246,6 +291,7 @@ def get_llm_status():
         "groq": bool(app_settings.get("groq_api_key")),
         "openrouter": bool(app_settings.get("openrouter_api_key")),
         "opencode": opencode["ready"],
+        "opencode_desktop": desktop["ready"],
         "custom": bool(app_settings.get("custom_base_url")),
     }
     ready = configured.get(provider, False)
@@ -259,6 +305,7 @@ def get_llm_status():
         "groq": "Nhập GROQ_API_KEY trong Cài đặt",
         "openrouter": "Nhập OPENROUTER_API_KEY trong Cài đặt",
         "opencode": "Cài OpenCode CLI 2.3 trở lên và nhập Model ID, Base URL trong mục OpenCode CLI ở Cài đặt",
+        "opencode_desktop": "Mở OpenCode App có server v2, thêm model trong app rồi vào Cài đặt → OpenCode App → Kết nối app.",
         "custom": "Nhập Base URL và Model ID trong mục OpenAI-compatible tùy chỉnh ở Cài đặt",
     }
     return {
@@ -269,6 +316,7 @@ def get_llm_status():
         "providers": configured,
         "scan": scan,
         "opencode": opencode,
+        "opencode_desktop": desktop,
     }
 
 @router.get("/api/settings")
@@ -282,6 +330,7 @@ def save_settings_endpoint(payload: SettingsPayload):
     """Lưu cài đặt toàn cục."""
     sm = get_session_manager()
     data = payload.model_dump(exclude_unset=True)
+    saved = sm.get_app_settings()
     clear_keys = set(data.pop("clear_api_keys", None) or [])
     unknown_keys = clear_keys.difference(_SECRET_SETTING_KEYS)
     if unknown_keys:
@@ -293,6 +342,8 @@ def save_settings_endpoint(payload: SettingsPayload):
             # Empty inputs mean "leave the saved key unchanged". Clearing is
             # explicit via clear_api_keys, so saving other fields is safe.
             data.pop(key)
+    if "opencode_desktop_url" in data and (data["opencode_desktop_url"] or "").rstrip("/") != saved.get("opencode_desktop_url", "").rstrip("/"):
+        data.setdefault("opencode_desktop_token", "")
     sm.save_app_settings(data)
     return {"status": "success", "settings": public_settings(sm.get_app_settings())}
 
@@ -427,6 +478,12 @@ def test_connection_endpoint(req: TestConnectionRequest):
     model_name = req.model_name
     if provider == "opencode" and not model_name:
         model_name = settings.get("opencode_model", "")
+    if provider == "opencode_desktop":
+        model_name = model_name or settings.get("opencode_desktop_model", "")
+        # Only reuse a connection token for the server it belongs to.
+        if not api_key and (not base_url or base_url.rstrip("/") == settings.get("opencode_desktop_url", "").rstrip("/")):
+            api_key = settings.get("opencode_desktop_token", "")
+        base_url = base_url or settings.get("opencode_desktop_url", "")
 
     if not api_key:
         if provider == "gemini":

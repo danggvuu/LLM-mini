@@ -1566,7 +1566,9 @@ function Studio() {
   }
 
   const currentProvider = activeNotebook.provider || (activeNotebook.is_private ? 'ollama' : 'gemini');
-  const currentModel = activeNotebook.model_name || (currentProvider === 'ollama' ? 'qwen2.5:3b' : 'gemini-2.5-flash');
+  const currentModel = currentProvider === 'opencode_desktop' && (!activeNotebook.model_name || activeNotebook.model_name === 'default')
+    ? 'Mặc định OpenCode App'
+    : activeNotebook.model_name || (currentProvider === 'ollama' ? 'qwen2.5:3b' : 'gemini-2.5-flash');
 
   return (
     <div data-theme={theme} className={`studio-shell h-dvh w-full flex overflow-hidden font-sans transition-colors pb-16 lg:pb-0 ${
@@ -1855,6 +1857,15 @@ function Studio() {
                       <Plus size={12} /> Thêm model
                     </button>
                   </div>
+
+                  <button
+                    onClick={() => {
+                      setShowModelPicker(false);
+                      setModelManagerInitialTab('opencode_app');
+                      setShowModelManagerModal(true);
+                    }}
+                    className="w-full h-8 px-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 text-cyan-300 text-[11px] font-medium flex items-center justify-center gap-1 transition"
+                  ><Cpu size={12} />Model trong OpenCode App</button>
 
                   {/* Ollama local models */}
                   <div className="flex items-center justify-between text-[10px] text-green-400 px-2 pt-1 font-medium">

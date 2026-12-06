@@ -177,6 +177,9 @@ class SessionManager:
             "opencode_base_url": "",
             "opencode_api_key": "",
             "opencode_model": "",
+            "opencode_desktop_url": "",
+            "opencode_desktop_token": "",
+            "opencode_desktop_model": "",
         }
         with self._get_conn() as conn:
             cursor = conn.execute("SELECT key, value FROM app_settings")
@@ -199,6 +202,9 @@ class SessionManager:
             "opencode_base_url": "RAG_OPENCODE_BASE_URL",
             "opencode_api_key": "RAG_OPENCODE_API_KEY",
             "opencode_model": "RAG_OPENCODE_MODEL",
+            "opencode_desktop_url": "RAG_OPENCODE_DESKTOP_URL",
+            "opencode_desktop_token": "RAG_OPENCODE_DESKTOP_TOKEN",
+            "opencode_desktop_model": "RAG_OPENCODE_DESKTOP_MODEL",
         }
         dotenv_path = Path(".env") if Path(".env").is_file() else settings.project_root / ".env"
         environment = {**dotenv_values(dotenv_path), **os.environ}
