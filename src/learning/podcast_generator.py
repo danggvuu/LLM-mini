@@ -191,7 +191,8 @@ class PodcastGenerator:
 
     def _generate_with_gtts(self, dialogues: List[Tuple[str, str]], output_file: str):
         """Tạo âm thanh qua Google Translate TTS (gTTS) - Giọng 'Chị Google' quen thuộc."""
-        from gtts import gTTS
+        import requests
+        import textwrap
         temp_dir = os.path.join(self.output_dir, f"gtts_temp_{int(time.time()*1000)}")
         os.makedirs(temp_dir, exist_ok=True)
         chunk_files = []
@@ -200,8 +201,17 @@ class PodcastGenerator:
                 if not text.strip():
                     continue
                 chunk_path = os.path.join(temp_dir, f"g_{i:03d}.mp3")
-                tts = gTTS(text=text.strip(), lang='vi', slow=False)
-                tts.save(chunk_path)
+                with open(chunk_path, "wb") as target:
+                    for part in textwrap.wrap(text.strip(), width=180, break_long_words=True):
+                        with requests.get(
+                            "https://translate.google.com/translate_tts",
+                            params={"ie": "UTF-8", "q": part, "tl": "vi", "client": "tw-ob"},
+                            timeout=(10, 30),
+                        ) as response:
+                            response.raise_for_status()
+                            if not response.headers.get("Content-Type", "").startswith("audio/"):
+                                raise RuntimeError("Dịch vụ giọng Google không trả về âm thanh.")
+                            target.write(response.content)
                 if os.path.exists(chunk_path) and os.path.getsize(chunk_path) > 100:
                     chunk_files.append(chunk_path)
             if not chunk_files:

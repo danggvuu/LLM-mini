@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import tempfile
+import threading
 from typing import Optional, List, Dict, Any
 from fastapi import Request, HTTPException
 from pydantic import BaseModel, Field
@@ -28,35 +29,41 @@ search_engine = None
 llm_engine = None
 session_manager = None
 _NOTEBOOK_CACHE: Dict[str, Dict[str, Any]] = {}
+_ENGINE_LOCK = threading.RLock()
 
 def get_session_manager():
     global session_manager
-    if session_manager is None:
-        session_manager = SessionManager(str(settings.database_path))
+    with _ENGINE_LOCK:
+        if session_manager is None:
+            session_manager = SessionManager(str(settings.database_path))
     return session_manager
 
 def get_embedder():
     global embedder
-    if embedder is None:
-        embedder = LocalEmbedder()
+    with _ENGINE_LOCK:
+        if embedder is None:
+            embedder = LocalEmbedder()
     return embedder
 
 def get_vector_store():
     global vector_store
-    if vector_store is None:
-        vector_store = VectorStoreManager(embedder=get_embedder())
+    with _ENGINE_LOCK:
+        if vector_store is None:
+            vector_store = VectorStoreManager(embedder=get_embedder())
     return vector_store
 
 def get_search_engine():
     global search_engine
-    if search_engine is None:
-        search_engine = SearchEngine(vector_store=get_vector_store())
+    with _ENGINE_LOCK:
+        if search_engine is None:
+            search_engine = SearchEngine(vector_store=get_vector_store())
     return search_engine
 
 def get_llm_engine():
     global llm_engine
-    if llm_engine is None:
-        llm_engine = LLMEngine()
+    with _ENGINE_LOCK:
+        if llm_engine is None:
+            llm_engine = LLMEngine()
     return llm_engine
 
 
@@ -74,18 +81,25 @@ def select_notebook_documents(sm, notebook_id: str, selected_documents=None) -> 
     return docs
 
 
-def collect_document_context(store, notebook_id: str, docs: List[Dict[str, Any]], limit: int = 15, max_chars: int = 10000) -> str:
+def collect_document_context(store, notebook_id: str, docs: List[Dict[str, Any]], limit=None, max_chars=10000, llm=None, llm_kwargs=None) -> str:
     blocks = []
     for doc in docs:
         chunks = store.get_chunks_by_document(notebook_id, doc["filename"], limit=limit)
         text = "\n".join(chunk for chunk in chunks if isinstance(chunk, str) and chunk.strip())
         if text.strip():
             header = f"--- {doc['filename']} ---\n"
-            budget = max(1, max_chars // len(docs) - len(header) - 2)
-            blocks.append(header + text[:budget])
+            if llm or max_chars is None:
+                blocks.append(header + text)
+            else:
+                budget = max(1, max_chars // len(docs) - len(header) - 2)
+                blocks.append(header + text[:budget])
     if not blocks:
         raise ValueError("Không tìm thấy nội dung trong nguồn đã chọn. Vui lòng nạp lại tài liệu.")
-    return "\n\n".join(blocks)
+    text = "\n\n".join(blocks)
+    if llm:
+        from src.learning.context import condense_context
+        return condense_context(llm, text, llm_kwargs or {}, max_chars=max_chars or 8000)
+    return text
 
 
 def _generate_notebook_guide(sm, notebook_id: str, generation_id: str, selected_documents=None, **options):
@@ -96,11 +110,12 @@ def _generate_notebook_guide(sm, notebook_id: str, generation_id: str, selected_
         if sm.get_study_guide_status(notebook_id)["generation_id"] != generation_id:
             return
         docs = select_notebook_documents(sm, notebook_id, selected_documents)
-        context = collect_document_context(get_vector_store(), notebook_id, docs)
+        context = collect_document_context(get_vector_store(), notebook_id, docs, max_chars=None)
         provider, model_name, api_key, base_url, is_private = resolve_llm_config(notebook)
         GuideGenerator(get_llm_engine(), sm).generate(
             notebook_id, context, generation_id=generation_id, provider=provider,
-            model_name=model_name, api_key=api_key, base_url=base_url, is_private=is_private, **options,
+            model_name=model_name, api_key=api_key, base_url=base_url, is_private=is_private,
+            provenance={"sources": sorted(doc["filename"] for doc in docs), "source_revision": sm.get_source_revision(notebook_id), "provider": provider, "model": model_name}, **options,
         )
     except Exception as exc:
         logger.exception("Không thể tạo cẩm nang cho %s", notebook_id)
@@ -145,7 +160,7 @@ class TestConnectionRequest(BaseModel):
 
 class NotebookCreate(BaseModel):
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
-    title: str
+    title: str = Field(min_length=1, max_length=160)
     is_private: bool = True
     provider: Optional[str] = "ollama"
     model_name: Optional[str] = None
@@ -162,7 +177,7 @@ class NotebookUpdate(BaseModel):
     is_private: Optional[bool] = None
 
 class ChatRequest(BaseModel):
-    query: str
+    query: str = Field(min_length=1, max_length=20000)
     notebook_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
     provider: Optional[str] = None
     model_name: Optional[str] = None
@@ -228,7 +243,9 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
             model_name = global_settings.get("openrouter_model", "deepseek/deepseek-r1")
         elif provider == "opencode":
             model_name = global_settings.get("opencode_model") or ""
-        elif provider in {"custom", "lm_studio", "local_ai", "vllm", "hf_local"}:
+        elif provider == "hf_local":
+            model_name = settings.hf_model
+        elif provider in {"custom", "lm_studio", "local_ai", "vllm"}:
             model_name = global_settings.get("custom_model") or "default"
         else:
             model_name = "default"
@@ -253,6 +270,8 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
         base_url = nb_url or "https://openrouter.ai/api/v1"
     elif provider == "opencode":
         base_url = nb_url or global_settings.get("opencode_base_url") or ""
+    elif provider == "vllm":
+        base_url = nb_url or settings.vllm_api_base
     else:
         base_url = nb_url or global_settings.get("custom_base_url") or ""
 
@@ -271,6 +290,8 @@ def resolve_llm_config(notebook: dict, override_provider: str = None, override_m
         api_key = nb_key if same_provider and nb_key else global_settings.get("custom_api_key", "")
     elif provider == "opencode":
         api_key = nb_key if same_provider and nb_key else global_settings.get("opencode_api_key", "")
+    elif provider == "vllm":
+        api_key = nb_key if same_provider and nb_key else settings.vllm_api_key
     else:
         api_key = ""
 
@@ -285,7 +306,7 @@ def get_notebook_id(request: Request, notebook_id: Optional[str] = None) -> str:
         return header_val
     return "default"
 
-NOTES_DIR = str(settings.project_root / "storage" / "notes")
+NOTES_DIR = str(settings.database_path.parent / "notes")
 os.makedirs(NOTES_DIR, exist_ok=True)
 
 def _get_notes_path(notebook_id: str) -> str:

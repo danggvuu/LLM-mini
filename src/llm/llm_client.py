@@ -6,6 +6,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Generator, Optional, Dict, Any, List
+from src.utils.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ class LLMEngine:
         self.default_lm_studio_url = "http://localhost:1234/v1"
         self.default_9router_url = "http://localhost:20128/v1"
         self.llm_cpp = None
-        self._init_llama_cpp_lazy()
+        self._hf_pipeline = None
 
     def _init_llama_cpp_lazy(self):
         """Khởi tạo llama_cpp nếu có model GGUF sẵn trong thư mục models mà không chặn khởi động."""
@@ -297,13 +298,24 @@ class LLMEngine:
             yield from generate_opencode(prompt, system_prompt, actual_model, actual_key, actual_base_url)
             return
 
+        if actual_provider == "hf_local":
+            if self._hf_pipeline is None:
+                from transformers import pipeline
+                self._hf_pipeline = pipeline(
+                    "text-generation", model=actual_model if actual_model and actual_model != "default" else settings.hf_model,
+                    device=settings.hf_device, model_kwargs={"local_files_only": not settings.allow_model_download},
+                )
+            output = self._hf_pipeline(
+                [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
+                max_new_tokens=settings.hf_max_new_tokens, return_full_text=False,
+                do_sample=settings.llm_temperature > 0,
+            )
+            yield validate_generated_text(output[0]["generated_text"])
+            return
+
         # 1. Xử lý Ollama Local
         if actual_provider == "ollama":
             url = (actual_base_url or self.default_ollama_url).rstrip("/")
-            # Phải đảm bảo url không bị dính port của 9Router (20128) hay LM Studio (1234)
-            if "20128" in url or "1234" in url or "openrouter" in url or "api.openai" in url:
-                url = "http://127.0.0.1:11434"
-
             candidate_urls = [url]
             if "localhost" in url:
                 candidate_urls.append(url.replace("localhost", "127.0.0.1"))
@@ -317,7 +329,8 @@ class LLMEngine:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt}
                 ],
-                "stream": True
+                "stream": True,
+                "options": {"temperature": settings.llm_temperature},
             }
 
             resp = None
@@ -330,6 +343,7 @@ class LLMEngine:
                         break
                     else:
                         last_err = f"Ollama trả về mã lỗi {resp.status_code}: {resp.text}"
+                        resp.close()
                 except requests.exceptions.ConnectionError as ce:
                     last_err = ce
                     continue
@@ -339,27 +353,36 @@ class LLMEngine:
 
             if resp is None or resp.status_code != 200:
                 if isinstance(last_err, requests.exceptions.ConnectionError) or (resp is None and "Connection refused" in str(last_err)):
-                    yield (
+                    raise RuntimeError(
                         f"⚠️ **Không thể kết nối tới Ollama tại `{url}`!**\n\n"
                         "1. Hãy chắc chắn ứng dụng **Ollama** đã được bật trên máy tính của bạn.\n"
                         "2. Mở ứng dụng Ollama hoặc chạy lệnh trong terminal: `ollama run " + model + "`.\n"
                         "3. Bạn có thể bấm nút **Gợi ý & Tải Model** hoặc chuyển sang 9Router Gateway ở góc trên."
                     )
-                    return
-                yield f"⚠️ Lỗi kết nối Ollama: {str(last_err)}"
-                return
+                raise RuntimeError(f"Lỗi kết nối Ollama: {str(last_err)}")
 
             try:
+                completed = False
+                emitted = False
                 for line in resp.iter_lines(decode_unicode=True):
                     if line:
                         data = json.loads(line)
+                        if data.get("error"):
+                            raise RuntimeError(str(data["error"]))
                         msg = data.get("message", {})
-                        if "content" in msg:
+                        if msg.get("content"):
+                            emitted = True
                             yield msg["content"]
+                        if data.get("done"):
+                            completed = True
+                            break
+                if not completed or not emitted:
+                    raise RuntimeError("Ollama chưa trả về câu trả lời hoàn tất. Vui lòng thử lại.")
                 return
             except Exception as e:
-                yield f"⚠️ Lỗi đọc luồng stream từ Ollama: {str(e)}"
-                return
+                raise RuntimeError(f"Lỗi đọc luồng stream từ Ollama: {str(e)}") from e
+            finally:
+                resp.close()
 
 
         # 2. Xử lý Google Gemini
@@ -370,25 +393,6 @@ class LLMEngine:
             
             model = actual_model or "gemini-2.5-flash"
             try:
-                from google import genai
-                from google.genai import types
-                client = genai.Client(api_key=actual_key)
-                response = client.models.generate_content_stream(
-                    model=model,
-                    contents=[
-                        types.Content(role="user", parts=[types.Part.from_text(text=system_prompt + "\n\n" + prompt)])
-                    ]
-                )
-                for chunk in response:
-                    if chunk.text:
-                        yield chunk.text
-                return
-            except ImportError:
-                pass
-            except Exception as e:
-                logger.warning(f"SDK google-genai lỗi, thử REST API: {e}")
-
-            try:
                 rest_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?key={actual_key}&alt=sse"
                 headers = {"Content-Type": "application/json"}
                 body = {
@@ -396,8 +400,9 @@ class LLMEngine:
                 }
                 with requests.post(rest_url, headers=headers, json=body, stream=True, timeout=60) as resp:
                     if resp.status_code != 200:
-                        yield f"⚠️ Lỗi Gemini API ({resp.status_code}): {resp.text}"
-                        return
+                        raise RuntimeError(f"Lỗi Gemini API ({resp.status_code}): {resp.text.replace(actual_key, '[REDACTED]')}")
+                    completed = False
+                    emitted = False
                     for line in resp.iter_lines():
                         if line:
                             line_str = line.decode('utf-8')
@@ -410,13 +415,17 @@ class LLMEngine:
                                         parts = candidates[0].get("content", {}).get("parts", [])
                                         for part in parts:
                                             if "text" in part:
+                                                emitted = True
                                                 yield part["text"]
-                                except Exception:
-                                    pass
+                                        if candidates[0].get("finishReason") == "STOP":
+                                            completed = True
+                                except ValueError as exc:
+                                    raise RuntimeError("Gemini trả về stream không hợp lệ.") from exc
+                    if not completed or not emitted:
+                        raise RuntimeError("Gemini chưa trả về câu trả lời hoàn tất.")
                 return
             except Exception as e:
-                yield f"⚠️ Lỗi kết nối Google Gemini: {str(e)}"
-                return
+                raise RuntimeError(str(e).replace(actual_key, "[REDACTED]")) from None
 
         # 3. Xử lý các Provider dạng OpenAI-Compatible (9Router, OpenAI, Groq, OpenRouter, LM Studio, vLLM, Custom)
         endpoint_url = actual_base_url
@@ -478,7 +487,7 @@ class LLMEngine:
                             resp.status_code == 403 and isinstance(error, dict)
                             and error.get("code") == "client_not_allowed"
                         ):
-                            yield (
+                            raise RuntimeError(
                                 "⚠️ Nhà cung cấp từ chối NotebookLM Mini (403, client_not_allowed). "
                                 "Dịch vụ này chỉ cho phép một số ứng dụng lập trình và không hỗ trợ "
                                 "ứng dụng chat bên thứ ba hoặc gọi API trực tiếp. "
@@ -486,12 +495,11 @@ class LLMEngine:
                                 "Hãy liên hệ nhà cung cấp để được cấp quyền dùng NotebookLM Mini, "
                                 "hoặc chọn dịch vụ API cho phép tích hợp ứng dụng."
                             )
-                            return
                         error_text = resp.text.replace(actual_key, "[REDACTED]") if actual_key else resp.text
-                        yield f"⚠️ Lỗi từ {actual_provider.upper()} ({resp.status_code}): {error_text}"
-                        return
+                        raise RuntimeError(f"Lỗi từ {actual_provider.upper()} ({resp.status_code}): {error_text}")
 
                     emitted_text = False
+                    completed = False
                     for line in resp.iter_lines():
                         if not line:
                             continue
@@ -500,13 +508,12 @@ class LLMEngine:
                             continue
                         chunk_str = line_str[5:].strip()
                         if chunk_str == "[DONE]":
+                            completed = True
                             break
                         try:
                             chunk_data = json.loads(chunk_str)
                         except ValueError:
-                            if use_responses:
-                                raise RuntimeError("Responses API trả về dữ liệu stream không hợp lệ.")
-                            continue
+                            raise RuntimeError("API trả về dữ liệu stream không hợp lệ.")
 
                         if use_responses:
                             event_type = chunk_data.get("type", "")
@@ -539,24 +546,26 @@ class LLMEngine:
                             if choices:
                                 content = choices[0].get("delta", {}).get("content", "")
                                 if content:
+                                    emitted_text = True
                                     yield content
+                                finish = choices[0].get("finish_reason")
+                                if finish in {"length", "content_filter", "tool_calls"}:
+                                    raise RuntimeError(f"Câu trả lời chưa hoàn tất ({finish}).")
+                                if finish == "stop":
+                                    completed = True
                     if use_responses:
                         raise RuntimeError("Luồng Responses API bị ngắt trước khi phản hồi hoàn tất.")
+                    if not completed or not emitted_text:
+                        raise RuntimeError("Luồng Chat Completions bị ngắt hoặc không có nội dung.")
                     return
         except requests.exceptions.ConnectionError:
             provider_display = "9Router" if actual_provider == "9router" else actual_provider.upper()
             message = f"⚠️ Không thể kết nối tới {provider_display} tại `{endpoint_url}`. Vui lòng kiểm tra lại dịch vụ đã bật chưa."
-            if use_responses:
-                raise RuntimeError(message) from None
-            yield message
-            return
+            raise RuntimeError(message) from None
         except Exception as e:
             error_text = str(e).replace(actual_key, "[REDACTED]") if actual_key else str(e)
             message = f"⚠️ Đã có lỗi xảy ra khi gọi {actual_provider}: {error_text}"
-            if use_responses:
-                raise RuntimeError(message) from None
-            yield message
-            return
+            raise RuntimeError(message) from None
 
     def build_rag_prompt(
         self, 

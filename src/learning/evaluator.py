@@ -48,7 +48,9 @@ class Evaluator:
         prompt = (
             f"Dưới đây là tóm tắt tài liệu:\n{summary[:2000]}\n\n"
             f"Các câu hỏi người học đã đặt ra:\n- {queries_text}\n\n"
-            f"Hãy chấm điểm và đánh giá mức độ hiểu bài của người học. BẮT BUỘC trả về chuỗi JSON duy nhất theo mẫu sau, không viết thêm chữ nào khác bên ngoài:\n"
+            f"Hãy nhận xét mức chủ động, độ rõ của câu hỏi và mức liên hệ với chủ đề. Không suy ra trình độ kiến thức thực tế từ câu hỏi. "
+            f"Các tên trường legacy faithfulness và context_precision lần lượt là ước lượng liên hệ chủ đề và độ rõ câu hỏi, không phải phép đo RAG. "
+            f"BẮT BUỘC trả về chuỗi JSON duy nhất theo mẫu sau:\n"
             f"{{\n"
             f"  \"score\": 8.5,\n"
             f"  \"faithfulness\": 0.92,\n"

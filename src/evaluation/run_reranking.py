@@ -33,7 +33,7 @@ def evaluate_reranking(notebook_id: str = "default"):
             print(f"  Top-{i} [Score: {score:.4f} | Nguồn: {src}]: {r.get('content', '')[:120]}...")
             
         prompt = PromptBuilder.build_rag_prompt(query=q, retrieved_chunks=results)
-        ans = llm.generate(prompt)
+        ans = llm.generate_text(prompt)
         print(f"  [AI Trả lời]: {ans[:200]}...")
 
 

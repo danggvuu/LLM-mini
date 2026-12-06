@@ -7,6 +7,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Optional, Any
 from src.utils.config import settings
+from dotenv import dotenv_values
 
 logger = logging.getLogger(__name__)
 _GENERATION_OWNER = f"{os.getpid()}:{uuid.uuid4().hex}"
@@ -139,6 +140,8 @@ class SessionManager:
                 ("notebooks", "base_url", "TEXT DEFAULT ''"),
                 ("documents", "file_path", "TEXT"),
                 ("notebooks", "source_revision", "INTEGER NOT NULL DEFAULT 0"),
+                ("messages", "status", "TEXT NOT NULL DEFAULT 'completed'"),
+                ("study_guides", "provenance", "TEXT"),
             ]
             
             for table, col, col_type in migrations:
@@ -170,7 +173,10 @@ class SessionManager:
             "router9_model": "claude-3-5-sonnet",
             "custom_base_url": "",
             "custom_api_key": "",
-            "custom_model": ""
+            "custom_model": "",
+            "opencode_base_url": "",
+            "opencode_api_key": "",
+            "opencode_model": "",
         }
         with self._get_conn() as conn:
             cursor = conn.execute("SELECT key, value FROM app_settings")
@@ -189,11 +195,17 @@ class SessionManager:
             "groq_api_key": "GROQ_API_KEY",
             "gemini_api_key": "GEMINI_API_KEY",
             "openai_api_key": "OPENAI_API_KEY",
-            "openrouter_api_key": "OPENROUTER_API_KEY"
+            "openrouter_api_key": "OPENROUTER_API_KEY",
+            "opencode_base_url": "RAG_OPENCODE_BASE_URL",
+            "opencode_api_key": "RAG_OPENCODE_API_KEY",
+            "opencode_model": "RAG_OPENCODE_MODEL",
         }
+        dotenv_path = Path(".env") if Path(".env").is_file() else settings.project_root / ".env"
+        environment = {**dotenv_values(dotenv_path), **os.environ}
+        environment.setdefault("GEMINI_API_KEY", environment.get("GOOGLE_API_KEY", ""))
         for s_key, env_var in env_mappings.items():
-            if not stored_settings.get(s_key) and os.getenv(env_var):
-                default_settings[s_key] = os.getenv(env_var)
+            if s_key not in stored_settings and environment.get(env_var):
+                default_settings[s_key] = environment[env_var]
 
         return default_settings
 
@@ -532,12 +544,12 @@ class SessionManager:
             return [{"id": r[0], "filename": r[1], "created_at": r[2]} for r in rows]
 
     # --- API Quản lý Tin nhắn ---
-    def save_message(self, notebook_id: str, role: str, content: str, citations: Optional[List[Dict]] = None) -> int:
+    def save_message(self, notebook_id: str, role: str, content: str, citations: Optional[List[Dict]] = None, status="completed") -> int:
         citations_str = json.dumps(citations, ensure_ascii=False) if citations else None
         with self._get_conn() as conn:
             cursor = conn.execute(
-                "INSERT INTO messages (notebook_id, role, content, citations) VALUES (?, ?, ?, ?)",
-                (notebook_id, role, content, citations_str)
+                "INSERT INTO messages (notebook_id, role, content, citations, status) VALUES (?, ?, ?, ?, ?)",
+                (notebook_id, role, content, citations_str, status)
             )
             conn.commit()
             return cursor.lastrowid
@@ -545,7 +557,7 @@ class SessionManager:
     def get_chat_history(self, notebook_id: str) -> List[Dict]:
         with self._get_conn() as conn:
             cursor = conn.execute(
-                "SELECT id, role, content, citations, created_at FROM messages WHERE notebook_id = ? ORDER BY created_at ASC",
+                "SELECT id, role, content, citations, created_at, status FROM messages WHERE notebook_id = ? ORDER BY id ASC",
                 (notebook_id,)
             )
             rows = cursor.fetchall()
@@ -557,7 +569,7 @@ class SessionManager:
                     "role": r[1],
                     "content": r[2],
                     "citations": cites,
-                    "created_at": r[4]
+                    "created_at": r[4], "status": r[5],
                 })
             return history
 
@@ -582,7 +594,8 @@ class SessionManager:
         flashcards: Any = None,
         mindmap: Any = None,
         timeline_outline: Any = None,
-        generation_id: Optional[str] = None
+        generation_id: Optional[str] = None,
+        provenance: Optional[Dict] = None,
     ):
         # Giữ lại mindmap và timeline_outline cũ nếu không được truyền mới
         existing = self.get_study_guide(notebook_id)
@@ -620,13 +633,14 @@ class SessionManager:
                 "INSERT OR REPLACE INTO study_guide_jobs VALUES (?, ?, 'completed', NULL, ?)",
                 (notebook_id, generation_id, datetime.now().isoformat()),
             )
+            conn.execute("UPDATE study_guides SET provenance = ? WHERE notebook_id = ?", (json.dumps(provenance, ensure_ascii=False) if provenance else None, notebook_id))
             conn.commit()
             return True
 
     def get_study_guide(self, notebook_id: str) -> Optional[Dict]:
         with self._get_conn() as conn:
             cursor = conn.execute(
-                "SELECT summary, faq, glossary, quiz, flashcards, mindmap, timeline_outline FROM study_guides WHERE notebook_id = ?", 
+                "SELECT summary, faq, glossary, quiz, flashcards, mindmap, timeline_outline, provenance FROM study_guides WHERE notebook_id = ?",
                 (notebook_id,)
             )
             row = cursor.fetchone()
@@ -664,7 +678,8 @@ class SessionManager:
                     "quiz": quiz_data,
                     "flashcards": flashcards_data,
                     "mindmap": mindmap_data,
-                    "timeline_outline": timeline_data
+                    "timeline_outline": timeline_data,
+                    **({"provenance": json.loads(row[7])} if row[7] else {}),
                 }
             return None
 

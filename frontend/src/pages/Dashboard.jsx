@@ -11,6 +11,11 @@ import { spring, transition, blur } from '@animate-ui/react/utils/motion';
 import SettingsModal from '../components/SettingsModal';
 import SystemHealthModal from '../components/SystemHealthModal';
 
+const providerModelFields = {
+  ollama: 'default_model', lm_studio: 'custom_model', '9router': 'router9_model',
+  gemini: 'gemini_model', openai: 'openai_model', groq: 'groq_model', opencode: 'opencode_model',
+};
+
 function Dashboard() {
   const navigate = useNavigate();
   const [notebooks, setNotebooks] = useState([]);
@@ -107,7 +112,7 @@ function Dashboard() {
       setGlobalSettings(settings || {});
       const ollamaModels = models?.ollama?.models || [];
       setLocalModels(ollamaModels);
-      setSelectedModel(current => current || ollamaModels[0]?.name || settings.ollama_chat_model || 'qwen2.5:3b');
+      setSelectedModel(current => current || settings.default_model || ollamaModels[0]?.name || 'qwen2.5:3b');
     } catch (err) {
       console.error(err);
     }
@@ -115,6 +120,9 @@ function Dashboard() {
 
   const handleOpenCreateModal = () => {
     fetchSettingsAndModels();
+    const defaultProvider = Object.hasOwn(providerModelFields, globalSettings.default_provider) ? globalSettings.default_provider : 'ollama';
+    setProvider(defaultProvider);
+    setSelectedModel(globalSettings[providerModelFields[defaultProvider]] || (defaultProvider === 'ollama' ? localModels[0]?.name || 'qwen2.5:3b' : ''));
     setNewTitle('');
     setCustomKey('');
     setCreateError('');
@@ -143,6 +151,10 @@ function Dashboard() {
 
     if (['gemini', 'openai', 'groq', 'openrouter'].includes(provider) && !finalKey && !keyConfigured) {
       setCreateError(`Nhập API key cho ${provider.toUpperCase()} hoặc lưu khóa trong Cài đặt trước khi tạo sổ tay.`);
+      return;
+    }
+    if (provider === 'opencode' && (!selectedModel.trim() || !globalSettings.opencode_base_url)) {
+      setCreateError('Nhập Model ID và lưu Base URL trong Cài đặt → OpenCode CLI trước khi tạo sổ tay.');
       return;
     }
     
@@ -505,7 +517,7 @@ function Dashboard() {
                   onClick={() => {
                     setProvider('ollama');
                     setCustomKey('');
-                    setSelectedModel(localModels[0]?.name || globalSettings.ollama_chat_model || 'qwen2.5:3b');
+                    setSelectedModel(globalSettings.default_model || localModels[0]?.name || 'qwen2.5:3b');
                   }}
                   className={`p-3 rounded-xl border cursor-pointer transition-all ${
                     provider === 'ollama' 
@@ -595,9 +607,30 @@ function Dashboard() {
                 >
                   9Router Gateway
                 </button>
+                <button
+                  type="button"
+                  aria-pressed={provider === 'opencode'}
+                  onClick={() => {
+                    setProvider('opencode');
+                    setCustomKey('');
+                    setSelectedModel(globalSettings.opencode_model || '');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+                    provider === 'opencode' ? 'border-cyan-500 bg-cyan-500/10 text-cyan-300' : 'border-white/10 text-gray-400 hover:text-white'
+                  }`}
+                >
+                  OpenCode CLI
+                </button>
               </div>
 
               {/* Model selection based on provider */}
+              {provider === 'opencode' && (
+                <div className="bg-black/30 p-3 rounded-xl border border-white/10 space-y-2">
+                  <label htmlFor="notebook-opencode-model" className="block text-xs text-cyan-300 font-medium">Model ID upstream qua OpenCode</label>
+                  <input id="notebook-opencode-model" required value={selectedModel} onChange={event => setSelectedModel(event.target.value)} placeholder="Ví dụ: gpt-6.1-sol" className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500" />
+                  <p className="text-[11px] text-gray-400">Dùng Base URL đã lưu trong Cài đặt → OpenCode CLI. API key bên dưới có thể để trống để dùng key đã lưu ở đó.</p>
+                </div>
+              )}
               {provider === '9router' && (
                 <div className="bg-black/30 p-3 rounded-xl border border-white/10 space-y-2">
                   <label className="block text-xs text-orange-300 font-medium">Chọn Model trong 9Router (Mới nhất):</label>
@@ -647,11 +680,11 @@ function Dashboard() {
               )}
 
               {/* Cloud API Key field */}
-              {['gemini', 'openai', 'groq'].includes(provider) && (
+              {['gemini', 'openai', 'groq', 'opencode'].includes(provider) && (
                 <div className="bg-black/30 p-3 rounded-xl border border-white/10 space-y-2">
                   <div className="flex justify-between items-center">
                     <label htmlFor="notebook-key" className="text-xs text-gray-300 font-medium">
-                      {provider.toUpperCase()} API Key:
+                      {provider.toUpperCase()} API Key{provider === 'opencode' ? ' (tùy chọn)' : ''}:
                     </label>
                     {globalSettings[`${provider}_api_key_configured`] && !customKey && (
                       <span className="text-[11px] text-green-400 flex items-center gap-1">

@@ -93,6 +93,56 @@ def test_old_cli_is_rejected_before_loading_unsupported_security_rules(cli, monk
     assert cli["calls"] == []
 
 
+@pytest.mark.parametrize("output,returncode,supported,version", [
+    ("opencode v2.3.0", 0, True, "2.3.0"),
+    ("2.12.1", 0, True, "2.12.1"),
+    ("2.2.9", 0, False, "2.2.9"),
+    ("3.0.0", 0, False, "3.0.0"),
+    ("opencode v2.3.0", 1, False, "2.3.0"),
+    ("private-key diagnostic output", 0, False, None),
+])
+def test_cli_status_reports_only_version_metadata(cli, monkeypatch, output, returncode, supported, version):
+    monkeypatch.setattr(bridge.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=returncode, stdout=output))
+    status = bridge.get_opencode_status()
+    assert status["installed"] is True
+    assert status["supported"] is supported
+    assert status["version"] == version
+    assert "private-key" not in json.dumps(status)
+    assert cli["calls"] == []
+
+
+def test_missing_cli_status_has_actionable_message_without_running_process(cli, monkeypatch):
+    monkeypatch.setattr(bridge, "find_opencode", lambda: None)
+    status = bridge.get_opencode_status()
+    assert status["installed"] is False and status["supported"] is False
+    assert "RAG_OPENCODE_BIN" in status["message"]
+    assert cli["calls"] == []
+
+
+def test_windows_npm_shim_is_quoted_and_uses_cmd_explicitly(monkeypatch):
+    monkeypatch.setattr(bridge, "_IS_WINDOWS", True)
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    executable = r"C:\Users\Some User\AppData\Roaming\npm\opencode.cmd"
+    command = bridge._cli_command(executable, "--standalone", "run", "--title", "NotebookLM request")
+    assert command == f'"C:\\Windows\\System32\\cmd.exe" /d /s /c ""{executable}" "--standalone" "run" "--title" "NotebookLM request""'
+    native_executable = r"C:\Program Files\OpenCode\opencode.exe"
+    assert bridge._cli_command(native_executable, "--version") == [native_executable, "--version"]
+
+
+@pytest.mark.parametrize("path", ['C:/user%NAME%/opencode.cmd', 'C:/user"/opencode.cmd'])
+def test_windows_shim_does_not_expand_path_expressions(monkeypatch, path):
+    monkeypatch.setattr(bridge, "_IS_WINDOWS", True)
+    with pytest.raises(RuntimeError, match="RAG_OPENCODE_BIN"):
+        bridge._cli_command(path, "--version")
+
+
+def test_opencode_binary_can_be_configured_from_dotenv_settings(monkeypatch):
+    monkeypatch.delenv("RAG_OPENCODE_BIN", raising=False)
+    monkeypatch.setattr(bridge.settings, "opencode_bin", "/custom path/opencode")
+    monkeypatch.setattr(bridge.shutil, "which", lambda name: name if name == "/custom path/opencode" else None)
+    assert bridge.find_opencode() == "/custom path/opencode"
+
+
 @pytest.mark.parametrize("events", [
     [],
     [{"type": "text", "part": {"text": "Partial answer"}}],

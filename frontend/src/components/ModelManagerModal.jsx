@@ -7,7 +7,7 @@ import useDialog from '../hooks/useDialog';
 import { requestJson, getErrorMessage, readSSE } from '../lib/api';
 import { getCustomModels, saveCustomModels } from '../lib/customModels';
 
-const keyedProviders = new Set(['gemini', 'openai', 'groq', 'openrouter', 'opencode']);
+const keyedProviders = new Set(['gemini', 'openai', 'groq', 'openrouter']);
 
 export default function ModelManagerModal({
   isOpen, onClose, activeNotebook, onSelectModel, initialTab = 'recommend', isDark = true,
@@ -188,15 +188,15 @@ export default function ModelManagerModal({
     const name = customModelName.trim();
     if (!name) throw new Error('Vui lòng nhập tên Model ID.');
     const baseUrl = customBaseUrl.trim();
-    if (customProvider === 'opencode' && !baseUrl) throw new Error('OpenCode CLI yêu cầu Base URL của upstream kết thúc bằng /v1 hoặc /v1/responses.');
+    if (customProvider === 'opencode' && !baseUrl) throw new Error('Nhập Base URL của nhà cung cấp cho OpenCode CLI, ví dụ https://.../v1.');
     if (baseUrl) {
       let url;
       try { url = new URL(baseUrl); } catch { throw new Error('Base URL phải là địa chỉ http:// hoặc https:// đầy đủ.'); }
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
         throw new Error('Base URL chỉ chứa địa chỉ HTTP(S) và đường dẫn. Nhập thông tin xác thực ở ô API Key.');
       }
-      if (customProvider === 'opencode' && !['/v1', '/v1/responses'].some(suffix => url.pathname.endsWith(suffix))) {
-        throw new Error('Base URL OpenCode CLI phải kết thúc bằng /v1 hoặc /v1/responses.');
+      if (customProvider === 'opencode' && url.pathname.replace(/\/+$/, '').endsWith('/models')) {
+        throw new Error('Dùng địa chỉ API gốc, ví dụ https://.../v1, không nhập /models.');
       }
     }
     const existing = savedCustomModels.find(model => model.provider === customProvider && model.model_name === name && (model.base_url || '') === baseUrl);
@@ -405,7 +405,7 @@ export default function ModelManagerModal({
                     <div><label htmlFor="custom-model-url" className={`block text-xs mb-1 ${muted}`}>Base URL {customProvider === 'opencode' ? '(bắt buộc)' : '(để trống dùng mặc định)'}</label><input id="custom-model-url" type="url" required={customProvider === 'opencode'} value={customBaseUrl} onChange={event => setCustomBaseUrl(event.target.value)} placeholder={customProvider === 'ollama' ? 'http://127.0.0.1:11434' : customProvider === 'opencode' ? 'https://upstream.example/v1' : 'https://.../v1'} className={input} /></div>
                     <div><label htmlFor="custom-model-key" className={`block text-xs mb-1 ${muted}`}>API Key (chỉ giữ trong phiên trang)</label><input id="custom-model-key" type="password" autoComplete="off" value={customApiKey} onChange={event => setCustomApiKey(event.target.value)} placeholder="Để trống để kế thừa key đã cấu hình" className={input} /></div>
                   </div>
-                  {customProvider === 'opencode' && <p className={`text-[11px] leading-relaxed ${muted}`}>OpenCode CLI chạy trên máy chủ với phiên bản 2.3 trở lên, trong workspace cô lập và không cấp quyền dùng công cụ. Nhập Model ID upstream nguyên gốc cùng Base URL HTTP(S) kết thúc bằng /v1 hoặc /v1/responses. API key là tùy chọn; có thể kế thừa key OpenCode đã lưu trong Cài đặt. Phản hồi chỉ có sau khi CLI hoàn tất, không truyền token trực tiếp; quyền truy cập model upstream tùy thuộc cấu hình tài khoản của bạn.</p>}
+                  {customProvider === 'opencode' && <p className={`text-[11px] leading-relaxed ${muted}`}>Nhập Model ID upstream nguyên gốc và Base URL của nhà cung cấp, ví dụ https://.../v1. Endpoint cần hỗ trợ Responses API; máy chạy backend cần OpenCode CLI 2.3+ thuộc nhánh 2.x. Để trống key để dùng key ở Cài đặt NotebookLM → OpenCode CLI hoặc RAG_OPENCODE_API_KEY trong .env. Phản hồi hiển thị khi CLI trả lời xong.</p>}
                   {customProvider === 'custom' && <p className={`text-[11px] leading-relaxed ${muted}`}>Nhập Base URL dạng https://.../v1, không thêm /models. Nếu nhà cung cấp yêu cầu Responses API, có thể nhập https://.../v1/responses để dùng trực tiếp. Ứng dụng cũng tự chuyển khi máy chủ báo Chat Completions đã bị tắt.</p>}
                   <p className={`text-[11px] leading-relaxed ${muted}`}>Trình duyệt chỉ lưu tên model và endpoint. Key tùy chỉnh mất khi tải lại trang; khi đó bạn có thể nhập lại hoặc kế thừa key cùng nhà cung cấp đã lưu.</p>
                   <div className="flex flex-wrap justify-end gap-2"><button type="button" onClick={event => handleCustomAction(event, 'test')} className={secondaryButton}>Kiểm tra kết nối</button><button type="submit" disabled={Boolean(storageError)} className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"><Plus size={13} />Lưu model & chọn dùng</button></div>

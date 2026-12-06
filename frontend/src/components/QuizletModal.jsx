@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import useDialog from '../hooks/useDialog';
 import { requestJson, getErrorMessage } from '../lib/api';
+import { getDueCards } from '../lib/srs';
 
 const EMPTY_CARDS = [];
 
@@ -47,6 +48,14 @@ export default function QuizletModal({
   // --- SRS (Spaced Repetition) State ---
   const [srsData, setSrsData] = useState({});
   const [srsLoading, setSrsLoading] = useState(false);
+  const [srsClock, setSrsClock] = useState(Date.now);
+  const dueCards = getDueCards(cards, srsData, srsClock);
+  const srsCard = dueCards[0];
+  useEffect(() => {
+    if (!isOpen || mode !== 'srs') return;
+    const timer = setInterval(() => setSrsClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isOpen, mode]);
 
   // --- Practice / Timer State ---
   const [practiceActive, setPracticeActive] = useState(false);
@@ -203,7 +212,7 @@ export default function QuizletModal({
 
   // --- SRS Review Handler ---
   const handleSrsReview = async (rating) => {
-    const card = cards[currentIndex];
+    const card = srsCard;
     if (!notebookId || !card || !flipped || reviewRef.current) return;
     const controller = new AbortController();
     reviewRef.current = controller;
@@ -221,7 +230,7 @@ export default function QuizletModal({
       if (session !== sessionRef.current) return;
       setSrsData(prev => ({ ...prev, [card.card_index]: data.card }));
       setFlipped(false);
-      setCurrentIndex(prev => (prev + 1) % cards.length);
+      setSrsClock(Date.now());
     } catch (e) {
       if (!controller.signal.aborted && session === sessionRef.current) {
         setError(getErrorMessage(e, 'Không lưu được tiến độ. Vui lòng thử lại.'));
@@ -356,7 +365,6 @@ export default function QuizletModal({
   };
 
   const currentCard = cards[currentIndex];
-  const srsInfo = srsData[currentCard?.card_index];
 
   if (!isOpen) return null;
 
@@ -544,13 +552,14 @@ export default function QuizletModal({
           )}
 
           {/* MODE 2: ANKI SPACED REPETITION (SRS) */}
-          {mode === 'srs' && cards.length > 0 && (
+          {mode === 'srs' && cards.length > 0 && !srsCard && <div role="status" className="my-auto text-center space-y-4"><Check size={32} className="mx-auto text-green-500" /><h3 className="text-lg font-semibold">Đã ôn xong các thẻ đến hạn</h3><p className="text-sm text-gray-400">Tiến độ đã được lưu. Quay lại khi đến lịch ôn hoặc luyện thêm bằng chế độ Thẻ lật.</p><button onClick={() => changeMode('flashcards')} className="px-4 py-2 rounded-xl bg-blue-600 text-white">Luyện thẻ tự do</button></div>}
+          {mode === 'srs' && srsCard && (
             <div className="w-full max-w-xl flex flex-col items-center gap-5 animate-fade-in my-auto">
               <div className="w-full flex justify-between items-center text-xs text-gray-400 px-2 pb-1 border-b border-white/10">
                 <span className="font-semibold text-indigo-400 flex items-center gap-1.5">
                   <BrainCircuit size={14} /> Ôn tập theo thuật toán SuperMemo-2 (SM-2)
                 </span>
-                <span className="font-mono">Thẻ {currentIndex + 1} / {cards.length}</span>
+                <span className="font-mono">Còn {dueCards.length} thẻ đến hạn</span>
               </div>
 
               {/* Flashcard Card */}
@@ -563,11 +572,11 @@ export default function QuizletModal({
                     {flipped ? "Định nghĩa / Giải thích" : "Khái niệm cần nhớ"}
                   </span>
                   <span className="text-gray-500 text-[11px] font-mono">
-                    {srsInfo ? `Đã ôn ${srsInfo.repetitions} lần • Khoảng cách: ${srsInfo.interval_days} ngày` : "Thẻ mới"}
+                    {srsData[srsCard.card_index] ? `Đã ôn ${srsData[srsCard.card_index].repetitions} lần` : "Thẻ mới"}
                   </span>
                 </div>
                 <div className="text-lg md:text-xl font-bold text-center text-white my-auto leading-relaxed overflow-y-auto">
-                  {flipped ? currentCard?.back : currentCard?.front}
+                  {flipped ? srsCard.back : srsCard.front}
                 </div>
                 <div className="text-center text-[11px] text-gray-500">
                   {flipped ? "Bấm vào các nút bên dưới để ghi nhận tiến độ" : "Nhấn để lật xem đáp án"}

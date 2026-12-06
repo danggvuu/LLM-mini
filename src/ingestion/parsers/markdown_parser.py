@@ -1,54 +1,34 @@
-import re
-from typing import List
-from ..document_tree import DocumentNode, HeadingNode, ParagraphNode, CodeBlockNode, TableNode, Node
+"""Markdown AST parsing that preserves fenced code, lists and tables."""
+
+from markdown_it import MarkdownIt
+from ..document_tree import DocumentNode, HeadingNode, ParagraphNode, CodeBlockNode, TableNode
+
 
 class MarkdownParser:
-    """Phân tích chuỗi Markdown thô thành Cây Tài Liệu (Document Tree) bảo toàn Bảng và Code."""
-    
     def parse(self, markdown_text: str, source_metadata: dict = None) -> DocumentNode:
         root = DocumentNode(metadata=source_metadata or {})
-        
-        blocks = re.split(r'(?m)^(#+ .*)$', markdown_text)
-        
-        current_parent: Node = root
-        heading_stack: List[HeadingNode] = []
-        
-        for block in blocks:
-            block = block.strip()
-            if not block:
+        lines = markdown_text.splitlines(keepends=True)
+        tokens = MarkdownIt('commonmark').enable('table').parse(markdown_text)
+        parents = [root]
+        consumed_until = -1
+        for i, token in enumerate(tokens):
+            if not token.map or token.map[0] < consumed_until:
                 continue
-                
-            heading_match = re.match(r'^(#+)\s+(.*)$', block)
-            if heading_match:
-                level = len(heading_match.group(1))
-                title = heading_match.group(2).strip()
-                heading_node = HeadingNode(level=level, content=title)
-                
-                while heading_stack and heading_stack[-1].level >= level:
-                    heading_stack.pop()
-                    
-                if heading_stack:
-                    heading_stack[-1].add_child(heading_node)
-                else:
-                    root.add_child(heading_node)
-                    
-                heading_stack.append(heading_node)
-                current_parent = heading_node
+            start, end = token.map
+            if token.type == 'heading_open':
+                content = tokens[i + 1].content
+                node = HeadingNode(level=int(token.tag[1:]), content=content)
+                while len(parents) > 1 and parents[-1].level >= node.level:
+                    parents.pop()
+                parents[-1].add_child(node)
+                parents.append(node)
+            elif token.type in {'fence', 'code_block'}:
+                parents[-1].add_child(CodeBlockNode(language=token.info.strip() or 'text', code=token.content.rstrip('\n')))
+            elif token.type == 'table_open':
+                parents[-1].add_child(TableNode(markdown_table=''.join(lines[start:end]).strip()))
+            elif token.type in {'paragraph_open', 'bullet_list_open', 'ordered_list_open', 'blockquote_open', 'html_block'}:
+                parents[-1].add_child(ParagraphNode(content=''.join(lines[start:end]).strip()))
             else:
-                # Tách nhỏ các đoạn theo khối trống (\n\n) để phân biệt Code, Table và Paragraph
-                sub_blocks = re.split(r'\n\s*\n', block)
-                for sb in sub_blocks:
-                    sb = sb.strip()
-                    if not sb:
-                        continue
-                    if sb.startswith("```"):
-                        lines = sb.split('\n')
-                        lang = lines[0].replace('```', '').strip()
-                        code = '\n'.join(lines[1:-1]) if len(lines) > 2 else '\n'.join(lines[1:])
-                        current_parent.add_child(CodeBlockNode(language=lang, code=code))
-                    elif sb.startswith("|") and "|" in sb[1:]:
-                        current_parent.add_child(TableNode(markdown_table=sb))
-                    else:
-                        current_parent.add_child(ParagraphNode(content=sb))
-                    
+                continue
+            consumed_until = end
         return root

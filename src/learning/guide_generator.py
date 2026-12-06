@@ -101,7 +101,8 @@ class GuideGenerator:
         flashcards_count: int = 5,
         difficulty: str = "medium",
         focus_topic: Optional[str] = None,
-        generation_id: Optional[str] = None
+        generation_id: Optional[str] = None,
+        provenance=None,
     ):
         """Hàm chạy ngầm để sinh và lưu Study Guide với các tùy chọn tùy biến."""
         generation_id = generation_id or self.db.start_study_guide_generation(notebook_id)
@@ -124,7 +125,7 @@ class GuideGenerator:
             base_url = base_url or notebook.get("base_url")
             is_private = notebook.get("is_private", is_private)
 
-        context = document_text[:10000]
+        context = document_text
 
         llm_kwargs = {
             "is_private": is_private,
@@ -144,6 +145,10 @@ class GuideGenerator:
         focus_prompt_clause = f"YÊU CẦU ĐẶC BIỆT: Hãy tập trung sâu vào nội dung / khía cạnh: '{focus_topic_str}'.\n" if focus_topic_str else ""
 
         try:
+            from .context import condense_context
+            def current():
+                return self.db.get_study_guide_status(notebook_id)["generation_id"] == generation_id
+            context = condense_context(self.llm, context, llm_kwargs, is_current=current)
             if not context.strip():
                 raise ValueError("Không tìm thấy nội dung tài liệu để tạo cẩm nang.")
             # 1. Sinh Tóm tắt (Summary)
@@ -223,7 +228,7 @@ class GuideGenerator:
             flashcards_data = self._validate_flashcards(self._extract_json_array(validate_generated_text(flashcards_raw)))[:flashcards_count]
 
             # Lưu vào Database
-            if not self.db.save_study_guide(notebook_id, summary, faq, glossary, quiz=quiz_data, flashcards=flashcards_data, generation_id=generation_id):
+            if not self.db.save_study_guide(notebook_id, summary, faq, glossary, quiz=quiz_data, flashcards=flashcards_data, generation_id=generation_id, provenance=provenance):
                 logger.info("Bỏ qua cẩm nang cũ vì nguồn hoặc yêu cầu tạo đã thay đổi: %s", notebook_id)
                 return
             logger.info(f"Hoàn thành sinh Study Guide cho {notebook_id} ({len(quiz_data)} quiz, {len(flashcards_data)} thẻ).")

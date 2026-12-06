@@ -27,7 +27,7 @@ export default function EvalModal({
         <div className="flex justify-between items-center pb-3 border-b border-white/10">
           <div className="flex items-center gap-2 text-yellow-400 font-bold">
             <Award size={20} />
-            <span>Kết Quả Đánh Giá Năng Lực Học Tập</span>
+            <span>Nhận xét quá trình học tập</span>
           </div>
            <button type="button" aria-label="Đóng kết quả đánh giá" onClick={onClose} className="text-gray-400 hover:text-yellow-500 shrink-0 p-2">
             <X size={18} />
@@ -40,23 +40,23 @@ export default function EvalModal({
             <div className="text-2xl font-black text-yellow-400">
               {formatMetric(metrics.score, 10)}<span className="text-xs text-gray-400"> /10</span>
             </div>
-            <div className="text-[11px] text-gray-400 mt-0.5">Điểm tổng quan</div>
+            <div className="text-[11px] text-gray-400 mt-0.5">Mức chủ động hỏi bài</div>
           </div>
           <div className="bg-white/5 p-3 rounded-xl border border-white/10">
             <div className="text-2xl font-black text-green-400">
               {formatMetric(metrics.faithfulness, 1, true)}
             </div>
-            <div className="text-[11px] text-gray-400 mt-0.5">Độ bám sát tài liệu</div>
+            <div className="text-[11px] text-gray-400 mt-0.5">Liên hệ với chủ đề</div>
           </div>
           <div className="bg-white/5 p-3 rounded-xl border border-white/10">
             <div className="text-2xl font-black text-blue-400">
               {formatMetric(metrics.context_precision, 1, true)}
             </div>
-            <div className="text-[11px] text-gray-400 mt-0.5">Độ chuẩn ngữ cảnh</div>
+            <div className="text-[11px] text-gray-400 mt-0.5">Độ rõ của câu hỏi</div>
           </div>
         </div>
 
-        {/* AI Feedback */}
+        <p className="text-xs text-gray-500">Nhận xét do AI ước lượng từ câu hỏi gần đây; không phải điểm kiểm tra kiến thức hay phép đo chất lượng RAG.</p>
         <div className="bg-white/[0.02] p-3.5 rounded-xl border border-white/10">
           <h4 className="text-xs font-semibold text-gray-300 mb-1">Nhận xét chi tiết từ AI:</h4>
           <p className="text-xs text-gray-500 leading-relaxed">{typeof metrics.feedback === 'string' && metrics.feedback.trim() ? metrics.feedback : 'Chưa có nhận xét từ AI.'}</p>

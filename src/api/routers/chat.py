@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import asyncio
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
@@ -64,12 +65,19 @@ async def chat_endpoint(request: ChatRequest, raw_request: Request):
         override_model=request.model_name
     )
 
-    prior_history = sm.get_chat_history(request.notebook_id)[-6:]
+    if request.selected_documents:
+        from src.api.deps import select_notebook_documents
+        select_notebook_documents(sm, request.notebook_id, request.selected_documents)
+    prior_history = [message for message in sm.get_chat_history(request.notebook_id)
+                     if message.get("status", "completed") == "completed"][-6:]
     user_msg_id = sm.save_message(request.notebook_id, "user", request.query)
     
     async def stream_and_save():
         full_response = ""
         citations = []
+        status = "interrupted"
+        generated_chunks = None
+        asst_msg_id = None
         
         try:
             yield f"data: {json.dumps({'type': 'status', 'message': 'Đang tìm kiếm thông tin bằng Hybrid Search...'})}\n\n"
@@ -95,6 +103,8 @@ async def chat_endpoint(request: ChatRequest, raw_request: Request):
                     "marker": f"[{len(citations)+1}]",
                     "filename": fname,
                     "snippet": snippet
+                    ,"page": meta.get("page"), "breadcrumbs": meta.get("breadcrumbs"),
+                    "chunk_id": meta.get("chunk_id"), "timestamp_start": meta.get("timestamp_start"),
                 })
             
             if citations:
@@ -148,6 +158,7 @@ async def chat_endpoint(request: ChatRequest, raw_request: Request):
             while True:
                 chunk = await run_in_threadpool(next, generated_chunks, end_of_stream)
                 if chunk is end_of_stream:
+                    status = "completed"
                     break
                 if await raw_request.is_disconnected():
                     logger.info("Client ngắt kết nối (Stop response). Dừng sinh văn bản.")
@@ -157,14 +168,23 @@ async def chat_endpoint(request: ChatRequest, raw_request: Request):
                 
             yield f"data: {json.dumps({'type': 'status', 'message': ''})}\n\n"
             
+        except asyncio.CancelledError:
+            status = "interrupted"
+            raise
         except Exception as e:
+            status = "error"
             err_msg = f"Lỗi hệ thống: {str(e)}"
             logger.error(err_msg)
-            full_response += err_msg
-            yield f"data: {json.dumps({'type': 'chunk', 'text': err_msg})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': err_msg})}\n\n"
         finally:
-            asst_msg_id = sm.save_message(request.notebook_id, "assistant", full_response, citations=citations)
-            yield f"data: {json.dumps({'type': 'saved', 'user_msg_id': user_msg_id, 'assistant_msg_id': asst_msg_id})}\n\n"
+            if generated_chunks is not None:
+                close = getattr(generated_chunks, "close", None)
+                if close:
+                    close()
+            if sm.get_notebook(request.notebook_id):
+                asst_msg_id = sm.save_message(request.notebook_id, "assistant", full_response, citations=citations,
+                                             **({"status": status} if status != "completed" else {}))
+        yield f"data: {json.dumps({'type': 'saved', 'user_msg_id': user_msg_id, 'assistant_msg_id': asst_msg_id, 'status': status})}\n\n"
 
     return StreamingResponse(
         stream_and_save(),

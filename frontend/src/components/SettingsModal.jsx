@@ -23,7 +23,7 @@ const providers = [
   { id: 'openai', title: 'OpenAI', tab: 'cloud', model: 'openai_model', key: 'openai_api_key', placeholder: 'gpt-4o-mini', href: 'https://platform.openai.com/api-keys' },
   { id: 'groq', title: 'Groq', tab: 'cloud', model: 'groq_model', key: 'groq_api_key', placeholder: 'llama-3.3-70b-versatile', href: 'https://console.groq.com/keys' },
   { id: 'openrouter', title: 'OpenRouter', tab: 'cloud', model: 'openrouter_model', key: 'openrouter_api_key', placeholder: 'deepseek/deepseek-r1', href: 'https://openrouter.ai/keys' },
-  { id: 'opencode', title: 'OpenCode CLI', tab: 'cloud', model: 'opencode_model', url: 'opencode_base_url', key: 'opencode_api_key', placeholder: 'gpt-6.1-sol', hint: 'Yêu cầu OpenCode CLI 2.3 trở lên trên máy chủ. Nhập Model ID upstream nguyên gốc và Base URL HTTP(S) kết thúc bằng /v1 hoặc /v1/responses. CLI chạy trong workspace cô lập, không được cấp quyền dùng công cụ; giao diện nhận kết quả sau khi CLI hoàn tất, không có token truyền trực tiếp. API key tùy chọn và có thể kế thừa key OpenCode đã lưu. Cần có quyền truy cập model tại upstream; việc cấu hình CLI không đảm bảo quyền truy cập.' },
+  { id: 'opencode', title: 'OpenCode CLI', tab: 'opencode', model: 'opencode_model', url: 'opencode_base_url', key: 'opencode_api_key', placeholder: 'gpt-6.1-sol', href: 'https://opencode.ai/docs/', hint: 'Gửi câu hỏi qua OpenCode CLI trên máy chạy backend. Nhập Base URL của nhà cung cấp, Model ID upstream và API key vào các ô bên dưới. Endpoint cần hỗ trợ Responses API. Bạn cũng có thể cấu hình qua RAG_OPENCODE_BASE_URL, RAG_OPENCODE_MODEL và RAG_OPENCODE_API_KEY trong .env. Kết quả hiển thị khi CLI trả lời xong.' },
   { id: 'custom', title: 'OpenAI-compatible tùy chỉnh', tab: 'cloud', model: 'custom_model', url: 'custom_base_url', key: 'custom_api_key', placeholder: 'Model ID của endpoint', hint: 'Nhập Base URL đầy đủ, thường kết thúc bằng /v1. Có thể để trống API key nếu server không yêu cầu.' },
 ];
 
@@ -46,7 +46,7 @@ function isValidOpenCodeBaseUrl(value) {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol)
       && !url.username && !url.password && !url.search && !url.hash
-      && ['/v1', '/v1/responses'].some(suffix => url.pathname.endsWith(suffix));
+      && !url.pathname.replace(/\/+$/, '').endsWith('/models');
   } catch {
     return false;
   }
@@ -60,6 +60,9 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
   const [saving, setSaving] = useState(false);
   const [scanning, setScanning] = useState(true);
   const [localStatus, setLocalStatus] = useState(null);
+  const [opencodeStatus, setOpencodeStatus] = useState(null);
+  const [checkingOpenCode, setCheckingOpenCode] = useState(false);
+  const [opencodeError, setOpencodeError] = useState('');
   const [settingsError, setSettingsError] = useState('');
   const [scanError, setScanError] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -70,6 +73,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
   const dialogRef = useRef(null);
   const settingsController = useRef(null);
   const scanController = useRef(null);
+  const opencodeController = useRef(null);
   const actionController = useRef(null);
   const pendingRef = useRef(false);
 
@@ -90,6 +94,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       if (controller.signal.aborted) return;
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Phản hồi cài đặt không hợp lệ.');
       setSettings(maskedSettings(data));
+      setActiveTab(providers.find(provider => provider.id === data.default_provider)?.tab || 'local');
       setClearApiKeys([]);
       setShowKeys({});
       setTestResult({});
@@ -121,6 +126,25 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     }
   };
 
+  const checkOpenCode = async () => {
+    opencodeController.current?.abort();
+    const controller = new AbortController();
+    opencodeController.current = controller;
+    setCheckingOpenCode(true);
+    setOpencodeError('');
+    setOpencodeStatus(null);
+    try {
+      const data = await requestJson('/api/llm/opencode/status', { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (typeof data?.supported !== 'boolean') throw new Error('Phản hồi kiểm tra CLI không hợp lệ.');
+      setOpencodeStatus(data);
+    } catch (error) {
+      if (!controller.signal.aborted) setOpencodeError(getErrorMessage(error, 'Không kiểm tra được OpenCode CLI.'));
+    } finally {
+      if (!controller.signal.aborted) setCheckingOpenCode(false);
+    }
+  };
+
   const openModal = useEffectEvent(() => {
     pendingRef.current = false;
     setSaving(false);
@@ -132,6 +156,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     setSettings(initialSettings);
     void loadSettings();
     void scanLocalModels();
+    void checkOpenCode();
   });
 
   useEffect(() => {
@@ -140,6 +165,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     return () => {
       settingsController.current?.abort();
       scanController.current?.abort();
+      opencodeController.current?.abort();
       actionController.current?.abort();
     };
   }, [isOpen]);
@@ -171,7 +197,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       return;
     }
     if (provider.id === 'opencode' && !isValidOpenCodeBaseUrl(settings.opencode_base_url.trim())) {
-      setTestResult(previous => ({ ...previous, [provider.id]: { success: false, message: 'OpenCode CLI yêu cầu Base URL HTTP(S) hợp lệ, không có thông tin đăng nhập và kết thúc bằng /v1 hoặc /v1/responses.' } }));
+      setTestResult(previous => ({ ...previous, [provider.id]: { success: false, message: 'Nhập Base URL HTTP(S) của nhà cung cấp, ví dụ https://.../v1. Không nhập /models, key hoặc query string trong URL.' } }));
       return;
     }
     if (clearApiKeys.includes(provider.key)) {
@@ -216,8 +242,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       return;
     }
     if (selectedProvider.id === 'opencode' && !settings.opencode_base_url.trim()) {
-      setSaveError('OpenCode CLI yêu cầu Base URL upstream kết thúc bằng /v1 hoặc /v1/responses.');
-      setActiveTab('cloud');
+      setSaveError('Nhập Base URL của nhà cung cấp cho OpenCode CLI, ví dụ https://.../v1.');
+      setActiveTab('opencode');
       return;
     }
     for (const field of ['ollama_base_url', 'lm_studio_base_url', 'router9_base_url', 'custom_base_url', 'opencode_base_url']) {
@@ -226,9 +252,9 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
       try {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('invalid URL');
-        if (field === 'opencode_base_url' && !['/v1', '/v1/responses'].some(suffix => url.pathname.endsWith(suffix))) throw new Error('invalid OpenCode endpoint');
+        if (field === 'opencode_base_url' && !isValidOpenCodeBaseUrl(value)) throw new Error('invalid OpenCode endpoint');
       } catch {
-        setSaveError(field === 'opencode_base_url' ? 'Base URL OpenCode CLI phải là URL HTTP(S) không chứa thông tin đăng nhập và kết thúc bằng /v1 hoặc /v1/responses.' : 'Endpoint phải là URL HTTP(S) đầy đủ, không chứa key hoặc thông tin đăng nhập.');
+        setSaveError(field === 'opencode_base_url' ? 'Base URL OpenCode CLI phải là URL HTTP(S) của API, không chứa key, query string hoặc /models.' : 'Endpoint phải là URL HTTP(S) đầy đủ, không chứa key hoặc thông tin đăng nhập.');
         setActiveTab(providers.find(provider => provider.url === field)?.tab || 'local');
         return;
       }
@@ -285,7 +311,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
 
         <nav aria-label="Nhóm nhà cung cấp AI" className={`flex overflow-x-auto shrink-0 border-b px-2 sm:px-5 ${border}`}>
           {[
-            ['local', Server, 'AI trên máy'], ['9router', Cpu, '9Router Gateway'], ['cloud', Cloud, 'Cloud / API'],
+            ['local', Server, 'AI trên máy'], ['opencode', Cpu, 'OpenCode CLI'], ['9router', Cpu, '9Router Gateway'], ['cloud', Cloud, 'Cloud / API'],
           ].map(([tab, Icon, label]) => <button key={tab} onClick={() => setActiveTab(tab)} aria-pressed={activeTab === tab} className={`py-3 px-3 text-xs font-semibold border-b-2 flex items-center gap-2 shrink-0 ${activeTab === tab ? `border-blue-500 ${isDark ? 'text-blue-400' : 'text-blue-700'}` : `border-transparent ${muted}`}`}><Icon size={15} />{label}</button>)}
         </nav>
 
@@ -321,6 +347,11 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
                     {provider.href && <a href={provider.href} target="_blank" rel="noreferrer" className={`text-xs flex items-center gap-1 underline underline-offset-2 ${isDark ? 'text-blue-400' : 'text-blue-700'}`}>Tài liệu / API key<ExternalLink size={11} /></a>}
                   </div>
                   {provider.hint && <p className={`text-xs leading-relaxed ${muted}`}>{provider.hint}</p>}
+                  {provider.id === 'opencode' && <div className={`p-3 rounded-lg border space-y-2 ${border}`}>
+                    <p role="status" className={`text-xs leading-relaxed ${muted}`}>{checkingOpenCode ? 'Đang kiểm tra bản cài OpenCode CLI trên máy chạy backend...' : opencodeStatus?.message || opencodeError || 'Chưa kiểm tra OpenCode CLI.'}</p>
+                    <button type="button" onClick={checkOpenCode} disabled={checkingOpenCode || busy} className={`${secondaryButton} flex items-center gap-1.5`}><RefreshCw size={13} className={checkingOpenCode ? 'animate-spin' : ''} />Kiểm tra bản cài CLI</button>
+                    <p className={`text-[11px] leading-relaxed ${muted}`}>Cần CLI 2.3+ thuộc nhánh 2.x. Nếu chưa tìm thấy, đặt RAG_OPENCODE_BIN trong .env rồi khởi động lại backend. Key nhập ở đây được lưu trong Cài đặt NotebookLM.</p>
+                  </div>}
                   {provider.url && <div><label htmlFor={`settings-${provider.id}-url`} className={`block text-xs mb-1 ${muted}`}>Endpoint / Base URL</label><input id={`settings-${provider.id}-url`} type="url" value={settings[provider.url] || ''} onChange={event => changeSetting(provider.url, event.target.value)} placeholder={initialSettings[provider.url] || 'https://.../v1'} className={`${input} font-mono`} /></div>}
                   {provider.id === 'custom' && <p className={`text-[11px] leading-relaxed ${muted}`}>Dùng https://.../v1 hoặc https://.../v1/responses cho Responses API; không nhập /models. Ứng dụng tự chuyển sang Responses khi máy chủ báo Chat Completions đã bị tắt.</p>}
                   <div><label htmlFor={`settings-${provider.id}-model`} className={`block text-xs mb-1 ${muted}`}>Model ID / Tên model</label><input id={`settings-${provider.id}-model`} value={settings[provider.model] || ''} onChange={event => changeSetting(provider.model, event.target.value)} placeholder={provider.placeholder} list={provider.scan ? `settings-${provider.id}-models` : undefined} className={`${input} font-mono`} />{provider.scan && <datalist id={`settings-${provider.id}-models`}>{scannedModels.map(name => <option key={name} value={name} />)}</datalist>}</div>

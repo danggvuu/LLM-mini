@@ -7,6 +7,7 @@ REM   manage.bat health  - Kiem tra suc khoe toan bo he sinh thai
 REM   manage.bat install - Cai dat toan bo dependencies (Python & Frontend)
 REM   manage.bat build   - Bien dich Frontend React SPA vao production
 REM   manage.bat clean   - Don dep cache (__pycache__, logs, temporary files)
+REM   manage.bat autostart [on^|off^|status] - Run at Windows sign-in (current user)
 REM ==============================================================================
 
 chcp 65001 >nul
@@ -29,6 +30,7 @@ if /i "%COMMAND%"=="health" goto :CMD_HEALTH
 if /i "%COMMAND%"=="install" goto :CMD_INSTALL
 if /i "%COMMAND%"=="build" goto :CMD_BUILD
 if /i "%COMMAND%"=="clean" goto :CMD_CLEAN
+if /i "%COMMAND%"=="autostart" goto :CMD_AUTOSTART
 if /i "%COMMAND%"=="help" goto :CMD_HELP
 
 echo ❌ Lệnh không hợp lệ: %COMMAND%
@@ -62,6 +64,10 @@ goto :EOF
 echo 🔨 Đang biên dịch Frontend React SPA...
 cd frontend
 call npm run build
+if errorlevel 1 (
+    cd ..
+    exit /b 1
+)
 cd ..
 echo ✅ Build Frontend hoàn tất tại thư mục frontend/dist!
 goto :EOF
@@ -75,6 +81,19 @@ if exist "storage\podcasts\gtts_*" rd /s /q "storage\podcasts\gtts_*"
 echo ✅ Đã dọn dẹp sạch sẽ!
 goto :EOF
 
+:CMD_AUTOSTART
+set "STARTUP_ACTION=%~2"
+if not defined STARTUP_ACTION set "STARTUP_ACTION=status"
+if /i "%STARTUP_ACTION%"=="on" goto :RUN_AUTOSTART
+if /i "%STARTUP_ACTION%"=="off" goto :RUN_AUTOSTART
+if /i "%STARTUP_ACTION%"=="status" goto :RUN_AUTOSTART
+echo Usage: manage.bat autostart [on^|off^|status]
+exit /b 1
+
+:RUN_AUTOSTART
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0windows_startup.ps1" -Action "%STARTUP_ACTION%"
+exit /b %ERRORLEVEL%
+
 :CMD_HELP
 echo ========================================================================
 echo          🛠️  NOTEBOOKLM MINI - CLI MANAGER (WINDOWS)
@@ -85,5 +104,6 @@ echo   manage.bat health   : Tự chẩn đoán tình trạng hệ thống và A
 echo   manage.bat install  : Cài đặt toàn bộ thư viện cần thiết
 echo   manage.bat build    : Biên dịch lại giao diện Frontend React
 echo   manage.bat clean    : Dọn dẹp bộ nhớ đệm và các tệp rác tạm thời
+echo   manage.bat autostart on/off/status : Chay khi dang nhap Windows
 echo ========================================================================
 goto :EOF

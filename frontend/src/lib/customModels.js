@@ -1,6 +1,6 @@
 const STORAGE_KEY = 'custom_ai_models';
 const runtimeKeys = new Map();
-const keyedProviders = new Set(['gemini', 'openai', 'groq', 'openrouter', 'opencode']);
+const keyedProviders = new Set(['gemini', 'openai', 'groq', 'openrouter']);
 
 function modelIdentity(model) {
   return JSON.stringify([model.id, model.provider, model.model_name, model.base_url || '']);

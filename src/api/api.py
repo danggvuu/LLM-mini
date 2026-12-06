@@ -105,6 +105,10 @@ if os.path.exists(FRONTEND_DIR):
     @app.get("/{catchall:path}")
     def serve_react_app(catchall: str):
         """Bắt mọi route không có trong API và trả về index.html của React Router."""
+        if catchall == "api" or catchall.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "API endpoint not found"})
+        if catchall in {"favicon.svg", "icons.svg"}:
+            return FileResponse(os.path.join(FRONTEND_DIR, catchall))
         index_path = os.path.join(FRONTEND_DIR, "index.html")
         if os.path.exists(index_path):
             return FileResponse(index_path)

@@ -1,5 +1,6 @@
 param(
     [switch]$CheckExisting,
+    [switch]$NoBrowser,
     [ValidateRange(1, 600)]
     [int]$TimeoutSeconds = 120
 )
@@ -17,7 +18,11 @@ do {
         $readiness = $null
     }
 
-    if ($readiness.ready -eq $true -and $readiness.database -eq $true -and $readiness.frontend -eq $true) {
+    if ($readiness.service -eq 'notebooklm-mini' -and $readiness.ready -eq $true -and $readiness.database -eq $true -and $readiness.frontend -eq $true) {
+        if ($NoBrowser) {
+            Write-Host "NotebookLM Mini is ready at $appUrl."
+            exit 0
+        }
         Write-Host "Frontend is ready at $appUrl. Opening your browser..."
         try {
             Start-Process -FilePath $appUrl -ErrorAction Stop

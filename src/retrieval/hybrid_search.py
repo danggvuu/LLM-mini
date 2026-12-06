@@ -20,17 +20,19 @@ def _semantic_search(
     query: str,
     k: int,
     notebook_id: str,
-    vector_store: VectorStoreManager
+    vector_store: VectorStoreManager,
+    selected_documents=None,
 ) -> List[Dict[str, Any]]:
-    return vector_store.search(query=query, limit=k, notebook_id=notebook_id)
+    return vector_store.search(query=query, limit=k, notebook_id=notebook_id,
+                               **({"selected_documents": selected_documents} if selected_documents is not None else {}))
 
-def _bm25_search(query: str, k: int, notebook_id: str) -> List[Dict[str, Any]]:
+def _bm25_search(query: str, k: int, notebook_id: str, selected_documents=None) -> List[Dict[str, Any]]:
     bm25_index = get_bm25_index(notebook_id)
 
     if bm25_index.is_empty:
         return []
 
-    results = bm25_index.search(query, top_k=k)
+    results = bm25_index.search(query, top_k=k, **({"selected_documents": selected_documents} if selected_documents is not None else {}))
 
     formatted_results = []
     for doc, score in results:
@@ -101,19 +103,34 @@ class HybridSearcher:
         query: str,
         k: int = 15,
         notebook_id: str = "default",
+        selected_documents=None,
     ) -> List[Dict[str, Any]]:
         search_k = k or settings.hybrid_initial_k
+        if selected_documents == []:
+            return []
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             semantic_future = executor.submit(
-                _semantic_search, query, search_k, notebook_id, self.vector_store
+                _semantic_search, query, search_k, notebook_id, self.vector_store,
+                **({"selected_documents": selected_documents} if selected_documents is not None else {}),
             )
             bm25_future = executor.submit(
-                _bm25_search, query, settings.bm25_top_k, notebook_id
+                _bm25_search, query, settings.bm25_top_k, notebook_id,
+                **({"selected_documents": selected_documents} if selected_documents is not None else {}),
             )
 
-            semantic_results = semantic_future.result()
-            bm25_results = bm25_future.result()
+            outcomes = []
+            errors = []
+            for name, future in (("vector", semantic_future), ("BM25", bm25_future)):
+                try:
+                    outcomes.append(future.result())
+                except Exception as exc:
+                    logger.warning("%s search unavailable: %s", name, exc)
+                    errors.append(exc)
+                    outcomes.append([])
+            if len(errors) == 2:
+                raise RuntimeError("Không thể truy xuất nguồn. Kiểm tra chỉ mục rồi thử lại.") from errors[0]
+            semantic_results, bm25_results = outcomes
 
         return _reciprocal_rank_fusion(semantic_results, bm25_results)
 

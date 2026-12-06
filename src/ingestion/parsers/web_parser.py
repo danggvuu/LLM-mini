@@ -155,14 +155,15 @@ class WebParser:
                     meta["title"] = title_text
                     root.metadata["title"] = title_text
                     root.title = title_text
+                    root.metadata["title"] = f"YouTube (chỉ mô tả): {title_text}"
+                    root.metadata["content_kind"] = "video_description"
+                    root.metadata["warning"] = "Video chưa có phụ đề khả dụng. Chỉ phần mô tả được nạp, chưa có nội dung lời nói trong video."
                     
                     content = f"Tiêu đề video: {title_text}\n\nMô tả video:\n{desc_text}\n\n(Video này không có phụ đề công khai hoặc tắt CC)."
                     root.add_child(ParagraphNode(content=content))
                     return root
                 except Exception as ex:
-                    content = f"Không thể lấy dữ liệu từ video YouTube này.\nChi tiết lỗi: {str(ex)}"
-                    root.add_child(ParagraphNode(content=content))
-                    return root
+                    raise RuntimeError("Không lấy được phụ đề hoặc mô tả video YouTube.") from ex
 
         # 2. Xử lý website thông thường
         try:
@@ -171,7 +172,4 @@ class WebParser:
                 doc_root.metadata.update(source_metadata)
             return doc_root
         except Exception as e:
-            root = DocumentNode(metadata=meta, title=url)
-            content = f"Không thể lấy dữ liệu từ URL này.\nChi tiết lỗi: {str(e)}"
-            root.add_child(ParagraphNode(content=content))
-            return root
+            raise RuntimeError(f"Không đọc được website: {e}") from e

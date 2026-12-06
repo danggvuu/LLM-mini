@@ -4,11 +4,12 @@ from ..ingestion.indexing import VectorStoreManager
 from .hybrid_search import HybridSearcher
 from .reranker import CrossEncoderReranker
 from ..utils.config import settings
+from src.utils.source_scope import document_matches as _document_matches
 
 logger = logging.getLogger(__name__)
 
 
-def _document_matches(metadata: Dict[str, Any], selected_documents: List[str]) -> bool:
+def _legacy_document_matches(metadata: Dict[str, Any], selected_documents: List[str]) -> bool:
     """Match selected source names across the metadata variants used by parsers."""
     candidates = [
         metadata.get("filename"), metadata.get("source_file"), metadata.get("title"),
@@ -75,7 +76,8 @@ class SearchEngine:
             results = self.hybrid_searcher.search(
                 query=search_query, 
                 k=top_k * 3, 
-                notebook_id=notebook_id
+                notebook_id=notebook_id,
+                **({"selected_documents": selected_documents} if selected_documents is not None else {}),
             )
         except Exception as e:
             logger.warning(f"Hybrid Search gặp sự cố ({e}), fallback sang Qdrant vector search...")
@@ -83,7 +85,8 @@ class SearchEngine:
         # Nếu Hybrid không trả về kết quả hoặc lỗi, fallback sang Vector Search thuần
         if not results:
             try:
-                results = self.vector_store.search(search_query, limit=top_k * 2, notebook_id=notebook_id)
+                results = self.vector_store.search(search_query, limit=top_k * 2, notebook_id=notebook_id,
+                                                  **({"selected_documents": selected_documents} if selected_documents is not None else {}))
             except Exception as e:
                 logger.error(f"Lỗi Vector Store Search: {e}")
                 results = []
@@ -167,14 +170,16 @@ class SearchEngine:
             candidates = self.hybrid_searcher.search(
                 query=query, 
                 k=max(top_k * 3, 10), 
-                notebook_id=target_nb
+                notebook_id=target_nb,
+                **({"selected_documents": selected_documents} if selected_documents is not None else {}),
             )
         except Exception as e:
             logger.warning(f"Lỗi tìm kiếm Hybrid trong search: {e}. Fallback sang Vector search.")
             candidates = self.vector_store.search(
                 query=query, 
                 limit=max(top_k * 3, 10), 
-                notebook_id=target_nb
+                notebook_id=target_nb,
+                **({"selected_documents": selected_documents} if selected_documents is not None else {}),
             )
 
         # Lọc theo selected_documents nếu có
@@ -191,7 +196,7 @@ class SearchEngine:
         try:
             reranked = self.reranker.rerank(
                 query=query, 
-                documents=candidates, 
+                chunks=candidates,
                 top_k=top_k
             )
             return reranked

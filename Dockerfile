@@ -1,11 +1,11 @@
 # ==============================================================================
 # Stage 1: Build React Frontend
 # ==============================================================================
-FROM node:20-alpine AS frontend-builder
+FROM node:24-alpine AS frontend-builder
 WORKDIR /app/frontend
 
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm ci
 
 COPY frontend/ ./
 RUN npm run build
@@ -39,6 +39,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy source code và assets
 COPY src/ ./src/
+COPY assets/samples/ ./assets/samples/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 # Tạo thư mục lưu trữ persistent

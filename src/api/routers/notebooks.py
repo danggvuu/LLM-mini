@@ -17,6 +17,7 @@ from src.api.deps import (
     NotebookUpdate,
 )
 from src.api.routers.system import public_notebook
+from src.utils.locks import notebook_lock
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Notebooks"])
@@ -184,9 +185,10 @@ def update_notebook_settings(notebook_id: str, data: NotebookUpdate):
 def delete_notebook(notebook_id: str):
     _validate_notebook_id(notebook_id)
     sm = get_session_manager()
-    sm.delete_notebook(notebook_id)
     store = get_vector_store()
-    store.delete_notebook_chunks(notebook_id)
+    with notebook_lock(sm.db_path, notebook_id):
+        store.delete_notebook_chunks(notebook_id)
+        sm.delete_notebook(notebook_id)
     notes_file = _get_notes_path(notebook_id)
     if os.path.exists(notes_file):
         try:
@@ -210,7 +212,7 @@ def export_notebook_endpoint(notebook_id: str):
     for doc in data.get("documents", []):
         fname = doc.get("filename")
         if fname:
-            doc_chunks = vs.get_document_chunk_records(notebook_id, fname, limit=10000)
+            doc_chunks = vs.get_document_chunk_records(notebook_id, fname)
             for chunk in doc_chunks:
                 chunks_export.append({
                     "content": chunk["content"],

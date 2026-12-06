@@ -6,12 +6,25 @@ import json
 import logging
 import pickle
 import re
+import os
+import tempfile
+import threading
+from functools import wraps
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 from cachetools import LRUCache
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
+from src.utils.source_scope import document_matches
+
+
+def synchronized(operation):
+    @wraps(operation)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return operation(self, *args, **kwargs)
+    return locked
 
 
 @dataclass
@@ -33,6 +46,7 @@ class BM25Index:
         self._documents: List[BM25Document] = []
         self._bm25 = None
         self._persist_dir = persist_dir
+        self._lock = threading.RLock()
         if persist_dir:
             persist_dir.mkdir(parents=True, exist_ok=True)
 
@@ -51,11 +65,12 @@ class BM25Index:
         tokens = re.findall(r'\w+', text.lower())
         return tokens
 
+    @synchronized
     def build(self, documents: List[BM25Document]) -> None:
         """Build BM25 index from a list of documents."""
         from rank_bm25 import BM25Okapi
 
-        self._documents = documents
+        self._documents = list(documents)
         if not documents:
             self._bm25 = None
             logger.info("BM25 index built with 0 documents (empty).")
@@ -65,32 +80,30 @@ class BM25Index:
         self._bm25 = BM25Okapi(tokenized_corpus)
         logger.info("BM25 index built with %d documents.", len(documents))
 
+    @synchronized
     def add_documents(self, documents: List[BM25Document]) -> None:
         """Add documents to the index and rebuild."""
         if not documents:
             return
-        existing_ids = {str(doc.chunk_id) for doc in self._documents}
-        self._documents.extend(doc for doc in documents if str(doc.chunk_id) not in existing_ids)
-        self.build(self._documents)
+        by_id = {str(doc.chunk_id): doc for doc in self._documents}
+        by_id.update((str(doc.chunk_id), doc) for doc in documents)
+        self.build(list(by_id.values()))
 
+    @synchronized
     def remove_document(self, filename: str) -> None:
         """Remove a specific document from the index and rebuild."""
         original_count = len(self._documents)
         target = str(filename)
         def belongs_to_file(doc: BM25Document) -> bool:
-            meta = doc.metadata or {}
-            candidates = (
-                meta.get("filename"), meta.get("source_file"),
-                meta.get("source"), meta.get("title"), meta.get("source_url")
-            )
-            return any(value and (str(value) == target or Path(str(value)).name == Path(target).name) for value in candidates)
+            return document_matches(doc.metadata or {}, [target])
 
         self._documents = [doc for doc in self._documents if not belongs_to_file(doc)]
         if len(self._documents) < original_count:
             self.build(self._documents)
             logger.info("Removed %d chunks for %s from BM25 index.", original_count - len(self._documents), filename)
 
-    def search(self, query: str, top_k: int = 15) -> List[Tuple[BM25Document, float]]:
+    @synchronized
+    def search(self, query: str, top_k: int = 15, selected_documents=None) -> List[Tuple[BM25Document, float]]:
         """Search the BM25 index. Returns list of (document, score) tuples."""
         if self._bm25 is None or not self._documents:
             return []
@@ -99,8 +112,12 @@ class BM25Index:
         scores = self._bm25.get_scores(tokenized_query)
 
         # Get top-k indices sorted by score descending
+        words = set(tokenized_query)
         scored_indices = sorted(
-            enumerate(scores), key=lambda x: x[1], reverse=True
+            ((idx, max(float(score), 1e-9)) for idx, score in enumerate(scores)
+             if document_matches(self._documents[idx].metadata, selected_documents)
+             and words.intersection(self._tokenize(self._documents[idx].text))),
+            key=lambda x: x[1], reverse=True,
         )[:top_k]
 
         return [
@@ -109,6 +126,7 @@ class BM25Index:
             if score > 0
         ]
 
+    @synchronized
     def save(self) -> None:
         """Persist the index to disk."""
         if self._persist_dir is None:
@@ -123,20 +141,23 @@ class BM25Index:
                 {"chunk_id": d.chunk_id, "text": d.text, "metadata": d.metadata}
                 for d in self._documents
             ]
-            docs_path.write_text(
-                json.dumps(docs_data, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-
-            # Save BM25 model as pickle (faster to load)
-            if self._bm25 is not None:
-                with open(index_path, "wb") as f:
-                    pickle.dump(self._bm25, f)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._persist_dir, delete=False) as output:
+                    temporary = output.name
+                    json.dump(docs_data, output, ensure_ascii=False)
+                os.replace(temporary, docs_path)
+                index_path.unlink(missing_ok=True)
+            finally:
+                if temporary and os.path.exists(temporary):
+                    os.unlink(temporary)
 
             logger.info("BM25 index saved to %s (%d docs).", self._persist_dir, len(self._documents))
         except Exception as exc:
             logger.error("Failed to save BM25 index: %s", exc)
+            raise
 
+    @synchronized
     def load(self) -> bool:
         """Load index from disk. Returns True if successful."""
         if self._persist_dir is None:
@@ -159,12 +180,8 @@ class BM25Index:
                 for d in docs_data
             ]
 
-            if index_path.exists():
-                with open(index_path, "rb") as f:
-                    self._bm25 = pickle.load(f)
-            else:
-                # Rebuild from documents
-                self.build(self._documents)
+            # JSON is the sole authority; never deserialize a legacy pickle.
+            self.build(self._documents)
 
             logger.info("BM25 index loaded from %s (%d docs).", self._persist_dir, len(self._documents))
             return True
@@ -172,6 +189,7 @@ class BM25Index:
             logger.error("Failed to load BM25 index: %s", exc)
             return False
 
+    @synchronized
     def clear(self) -> None:
         """Clear the index."""
         self._documents.clear()
@@ -181,6 +199,7 @@ class BM25Index:
 
 # Module-level singletons per notebook
 _indexes: LRUCache = LRUCache(maxsize=10)
+_indexes_lock = threading.RLock()
 
 
 def _notebook_index_dir(notebook_id: str) -> Path:
@@ -198,13 +217,13 @@ def _notebook_index_dir(notebook_id: str) -> Path:
 def get_bm25_index(notebook_id: str) -> BM25Index:
     """Get or create the BM25 index instance for a specific notebook."""
     global _indexes
-    if notebook_id not in _indexes:
-        notebook_dir = _notebook_index_dir(notebook_id)
-        index = BM25Index(persist_dir=notebook_dir)
-        # Attempt to load persisted index
-        index.load()
-        _indexes[notebook_id] = index
-    return _indexes[notebook_id]
+    with _indexes_lock:
+        if notebook_id not in _indexes:
+            notebook_dir = _notebook_index_dir(notebook_id)
+            index = BM25Index(persist_dir=notebook_dir)
+            index.load()
+            _indexes[notebook_id] = index
+        return _indexes[notebook_id]
 
 def delete_bm25_folder(notebook_id: str):
     """Delete the BM25 index directory and remove from memory."""

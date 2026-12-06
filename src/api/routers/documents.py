@@ -31,6 +31,7 @@ from src.api.deps import (
     queue_study_guide,
 )
 from src.utils.config import settings
+from src.utils.locks import notebook_lock
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Documents & Ingestion"])
@@ -82,17 +83,28 @@ async def _save_upload(file: UploadFile) -> tuple[str, str]:
 
 
 async def _replace_document_chunks(store, sm, notebook_id, filename, chunks, file_path=None):
+    return await run_in_threadpool(_replace_document_chunks_sync, store, sm, notebook_id, filename, chunks, file_path)
+
+
+def _replace_document_chunks_sync(store, sm, notebook_id, filename, chunks, file_path=None):
+    with notebook_lock(sm.db_path, notebook_id):
+        if not sm.get_notebook(notebook_id):
+            raise HTTPException(status_code=404, detail="Notebook not found")
+        return _commit_document_replacement(store, sm, notebook_id, filename, chunks, file_path)
+
+
+def _commit_document_replacement(store, sm, notebook_id, filename, chunks, file_path):
     old_file_path = sm.get_document_storage_path(notebook_id, filename)
-    old_records = await run_in_threadpool(store.get_document_chunk_records, notebook_id, filename)
+    old_records = store.get_document_chunk_records(notebook_id, filename)
     try:
-        await run_in_threadpool(store.delete_document_chunks, notebook_id, filename)
-        await run_in_threadpool(store.index_chunks, chunks)
+        store.delete_document_chunks(notebook_id, filename)
+        store.index_chunks(chunks)
         sm.add_document(notebook_id, filename, file_path=file_path)
     except Exception:
         try:
-            await run_in_threadpool(store.delete_document_chunks, notebook_id, filename)
+            store.delete_document_chunks(notebook_id, filename)
             if old_records:
-                await run_in_threadpool(store.index_chunks, old_records)
+                store.index_chunks(old_records)
         except Exception:
             logger.exception("Không thể khôi phục index cũ cho %s/%s", notebook_id, filename)
         raise
@@ -148,8 +160,9 @@ def delete_document(notebook_id: str, filename: str):
     if not sm.get_notebook(notebook_id):
         raise HTTPException(status_code=404, detail="Notebook not found")
     store = get_vector_store()
-    store.delete_document_chunks(notebook_id, filename)
-    sm.delete_document(notebook_id, filename)
+    with notebook_lock(sm.db_path, notebook_id):
+        store.delete_document_chunks(notebook_id, filename)
+        sm.delete_document(notebook_id, filename)
     return {"status": "success"}
 
 @router.get("/api/notebooks/{notebook_id}/documents/preview")
@@ -162,41 +175,22 @@ def preview_document(notebook_id: str, filename: str):
         raise HTTPException(status_code=404, detail="Notebook not found")
     
     store = get_vector_store()
-    from qdrant_client.http.models import Filter, FieldCondition, MatchValue
     try:
-        res, _ = store.client.scroll(
-            collection_name=store.collection_name,
-            scroll_filter=Filter(
-                must=[
-                    FieldCondition(key="notebook_id", match=MatchValue(value=notebook_id))
-                ],
-                should=[
-                    FieldCondition(key="filename", match=MatchValue(value=filename)),
-                    FieldCondition(key="source_file", match=MatchValue(value=filename)),
-                    FieldCondition(key="title", match=MatchValue(value=filename)),
-                    FieldCondition(key="source_url", match=MatchValue(value=filename))
-                ]
-            ),
-            limit=50,
-            with_payload=True
-        )
-        chunks = [p.payload.get("content", "") for p in res if p.payload]
+        select_notebook_documents(sm, notebook_id, [filename])
+        chunks = store.get_chunks_by_document(notebook_id, filename)
         total_chars = sum(len(c) for c in chunks)
-        preview_text = "\n\n--- [Đoạn phân đoạn] ---\n\n".join(chunks[:15])
+        preview_text = "\n\n--- [Đoạn phân đoạn] ---\n\n".join(chunks)
         return {
             "filename": filename,
             "chunk_count": len(chunks),
             "character_count": total_chars,
             "preview_text": preview_text or "Chưa tìm thấy đoạn trích xuất văn bản."
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Lỗi preview document: {e}")
-        return {
-            "filename": filename,
-            "chunk_count": 0,
-            "character_count": 0,
-            "preview_text": f"Không thể tải nội dung xem trước: {e}"
-        }
+        raise HTTPException(status_code=503, detail="Không thể đọc nội dung tài liệu. Vui lòng thử lại.") from e
 
 @router.post("/api/ingest/url")
 async def ingest_url(background_tasks: BackgroundTasks, notebook_id: str = Form(...), url: str = Form(...)):
@@ -212,6 +206,8 @@ async def ingest_url(background_tasks: BackgroundTasks, notebook_id: str = Form(
         tree = await run_in_threadpool(parser.parse, url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không thể nạp nguồn: {exc}") from exc
     tree.metadata["notebook_id"] = notebook_id
     
     filename = tree.metadata.get("title", url)
@@ -230,7 +226,7 @@ async def ingest_url(background_tasks: BackgroundTasks, notebook_id: str = Form(
     
     queue_study_guide(background_tasks, sm, notebook_id)
     
-    return {"status": "success", "chunks_indexed": len(chunks)}
+    return {"status": "success", "chunks_indexed": len(chunks), "warning": tree.metadata.get("warning")}
 
 @router.post("/api/ingest/upload")
 async def upload_file(
@@ -266,7 +262,8 @@ async def ingest_raw_text(background_tasks: BackgroundTasks, req: IngestTextRequ
     if not doc_title.endswith(".txt") and not doc_title.endswith(".md"):
         doc_title += ".txt"
 
-    tree = parser.parse(req.text, source_metadata={"filename": doc_title, "notebook_id": req.notebook_id})
+    from src.ingestion.parsers.markdown_parser import MarkdownParser
+    tree = MarkdownParser().parse(req.text, source_metadata={"filename": doc_title, "notebook_id": req.notebook_id})
     embedder = await run_in_threadpool(get_embedder)
     chunker = AdaptiveChunker(embedder=embedder)
     chunks = await run_in_threadpool(chunker.process_document, tree)
@@ -343,7 +340,7 @@ async def get_document_chunks(
     if not get_session_manager().get_notebook(target_nb):
         raise HTTPException(status_code=404, detail="Notebook not found")
     engines = await run_in_threadpool(get_notebook_engines, target_nb)
-    all_chunks = await run_in_threadpool(engines["store"].get_all_chunks, limit=500, notebook_id=target_nb)
+    all_chunks = await run_in_threadpool(engines["store"].get_document_chunk_records, target_nb, source)
     matched = [
         {
             "chunk_id": c.get("chunk_id", ""),

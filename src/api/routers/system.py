@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 
 from src.llm.llm_client import LLMEngine
-from src.llm.opencode_bridge import find_opencode
+from src.llm.opencode_bridge import get_opencode_status
 from src.api.deps import (
     get_session_manager,
     get_vector_store,
@@ -40,6 +40,18 @@ def public_notebook(notebook: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def _opencode_status(app_settings):
+    status = get_opencode_status()
+    status["configured"] = bool(app_settings.get("opencode_base_url") and app_settings.get("opencode_model"))
+    status["ready"] = status["supported"] and status["configured"]
+    return status
+
+
+@router.get("/api/llm/opencode/status")
+def opencode_status_endpoint():
+    return _opencode_status(get_session_manager().get_app_settings())
+
+
 @router.get("/api/system/ready")
 def system_readiness_check():
     """Lightweight probe used by launchers before opening the browser."""
@@ -52,10 +64,10 @@ def system_readiness_check():
         conn = sm._get_conn()
         conn.close()
     except Exception as exc:
-        return {"ready": False, "database": False, "frontend": os.path.exists(frontend_dist), "error": str(exc)}
+        return {"service": "notebooklm-mini", "ready": False, "database": False, "frontend": os.path.exists(frontend_dist), "error": str(exc)}
 
     frontend_ready = os.path.exists(frontend_dist)
-    return {"ready": frontend_ready, "database": True, "frontend": frontend_ready}
+    return {"service": "notebooklm-mini", "ready": frontend_ready, "database": True, "frontend": frontend_ready}
 
 @router.get("/api/system/health")
 def system_health_check():
@@ -125,6 +137,7 @@ def system_health_check():
         router9_up = local_scan.get("router9", {}).get("available", False)
         ollama_models = [m.get("name") for m in local_scan.get("ollama", {}).get("models", [])]
         has_gemini = bool(settings.get("gemini_api_key"))
+        opencode = _opencode_status(settings)
         configured_provider = (settings.get("default_provider") or "ollama").lower()
         provider_available = {
             "ollama": ollama_up,
@@ -136,6 +149,7 @@ def system_health_check():
             "groq": bool(settings.get("groq_api_key")),
             "openrouter": bool(settings.get("openrouter_api_key")),
             "custom": bool(settings.get("custom_base_url")),
+            "opencode": opencode["ready"],
         }.get(configured_provider, False)
 
         llm_status = "healthy" if provider_available else "warning"
@@ -150,6 +164,8 @@ def system_health_check():
             llm_msg.append("LM Studio/vLLM khả dụng")
         if router9_up:
             llm_msg.append("9Router khả dụng")
+        if configured_provider == "opencode":
+            llm_msg.append(opencode["message"])
         if not provider_available:
             llm_msg.append(f"Provider mặc định '{configured_provider}' chưa sẵn sàng")
 
@@ -163,6 +179,7 @@ def system_health_check():
             "gemini_configured": has_gemini,
             "active_provider": configured_provider,
             "active_provider_ready": provider_available,
+            "opencode": opencode,
             "provider_status": {
                 "ollama": ollama_up,
                 "lm_studio": lm_studio_up,
@@ -172,6 +189,7 @@ def system_health_check():
                 "groq": bool(settings.get("groq_api_key")),
                 "openrouter": bool(settings.get("openrouter_api_key")),
                 "custom": bool(settings.get("custom_base_url")),
+                "opencode": opencode["ready"],
             }
         }
         if not provider_available:
@@ -217,6 +235,7 @@ def get_llm_status():
         lm_studio_url=app_settings.get("lm_studio_base_url", "http://localhost:1234/v1"),
         router9_url=app_settings.get("router9_base_url", "http://localhost:20128/v1"),
     )
+    opencode = _opencode_status(app_settings)
     configured = {
         "ollama": bool(scan.get("ollama", {}).get("available")),
         "lm_studio": bool(scan.get("lm_studio", {}).get("available")),
@@ -226,7 +245,8 @@ def get_llm_status():
         "openai": bool(app_settings.get("openai_api_key")),
         "groq": bool(app_settings.get("groq_api_key")),
         "openrouter": bool(app_settings.get("openrouter_api_key")),
-        "opencode": bool(app_settings.get("opencode_base_url") and app_settings.get("opencode_model") and find_opencode()),
+        "opencode": opencode["ready"],
+        "custom": bool(app_settings.get("custom_base_url")),
     }
     ready = configured.get(provider, False)
     suggestions = {
@@ -239,6 +259,7 @@ def get_llm_status():
         "groq": "Nhập GROQ_API_KEY trong Cài đặt",
         "openrouter": "Nhập OPENROUTER_API_KEY trong Cài đặt",
         "opencode": "Cài OpenCode CLI 2.3 trở lên và nhập Model ID, Base URL trong mục OpenCode CLI ở Cài đặt",
+        "custom": "Nhập Base URL và Model ID trong mục OpenAI-compatible tùy chỉnh ở Cài đặt",
     }
     return {
         "provider": provider,
@@ -247,6 +268,7 @@ def get_llm_status():
         "suggestion": "" if ready else suggestions.get(provider, "Chọn một provider đã cấu hình."),
         "providers": configured,
         "scan": scan,
+        "opencode": opencode,
     }
 
 @router.get("/api/settings")
@@ -399,40 +421,44 @@ def test_connection_endpoint(req: TestConnectionRequest):
     sm = get_session_manager()
     settings = sm.get_app_settings()
 
+    provider = req.provider.strip().lower()
     api_key = req.api_key
     base_url = req.base_url
+    model_name = req.model_name
+    if provider == "opencode" and not model_name:
+        model_name = settings.get("opencode_model", "")
 
     if not api_key:
-        if req.provider == "gemini":
+        if provider == "gemini":
             api_key = settings.get("gemini_api_key", "")
-        elif req.provider == "openai":
+        elif provider == "openai":
             api_key = settings.get("openai_api_key", "")
-        elif req.provider == "groq":
+        elif provider == "groq":
             api_key = settings.get("groq_api_key", "")
-        elif req.provider == "openrouter":
+        elif provider == "openrouter":
             api_key = settings.get("openrouter_api_key", "")
-        elif req.provider == "9router":
+        elif provider == "9router":
             api_key = settings.get("router9_api_key", "")
-        elif req.provider == "custom":
+        elif provider == "custom":
             api_key = settings.get("custom_api_key", "")
-        elif req.provider == "opencode":
+        elif provider == "opencode":
             api_key = settings.get("opencode_api_key", "")
 
     if not base_url:
-        if req.provider == "ollama":
+        if provider == "ollama":
             base_url = settings.get("ollama_base_url", "http://localhost:11434")
-        elif req.provider in ["lm_studio", "local_ai"]:
+        elif provider in ["lm_studio", "local_ai"]:
             base_url = settings.get("lm_studio_base_url", "http://localhost:1234/v1")
-        elif req.provider == "9router":
+        elif provider == "9router":
             base_url = settings.get("router9_base_url", "http://localhost:20128/v1")
-        elif req.provider == "custom":
+        elif provider == "custom":
             base_url = settings.get("custom_base_url", "")
-        elif req.provider == "opencode":
+        elif provider == "opencode":
             base_url = settings.get("opencode_base_url", "")
 
     return LLMEngine.test_connection(
-        provider=req.provider,
-        model_name=req.model_name,
+        provider=provider,
+        model_name=model_name,
         api_key=api_key,
         base_url=base_url
     )

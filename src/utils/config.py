@@ -37,6 +37,7 @@ class Settings(BaseSettings):
         "openai", "groq", "openrouter", "custom", "vllm", "opencode"
     ] = "ollama"
     llm_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    opencode_bin: Optional[str] = None
 
     # Local Hugging Face Model Parameters
     hf_model: str = "Qwen/Qwen2.5-1.5B-Instruct"

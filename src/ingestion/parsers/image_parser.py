@@ -77,7 +77,7 @@ class ImageParser:
                 description = "OCR Trích xuất văn bản:\n" + description
 
         if not description:
-            description = "[Không thể phân tích ảnh hoặc ảnh không có nội dung văn bản]"
+            raise ValueError("Không trích xuất được nội dung ảnh. Kiểm tra model vision/Tesseract và chất lượng ảnh rồi thử lại.")
 
         # Khởi tạo Document Tree
         doc_node = DocumentNode(metadata=meta)

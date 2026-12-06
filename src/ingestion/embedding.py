@@ -72,7 +72,11 @@ class LocalEmbedder:
             return result[0] if is_single else result
         except Exception as e:
             logger.error(f"Lỗi trong quá trình tạo Embedding: {e}")
-            return self._hash_embeddings(texts)
+            raise RuntimeError("Không thể tạo embedding. Chưa thay đổi chỉ mục; kiểm tra model rồi thử lại.") from e
+
+    @property
+    def identity(self):
+        return {"model": self.model_name if self.model is not None else "offline-token-hash-v1", "normalized": True}
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """Nhúng danh sách các đoạn văn bản (Dùng cho Ingestion)."""

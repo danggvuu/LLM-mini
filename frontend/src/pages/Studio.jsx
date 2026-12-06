@@ -57,6 +57,9 @@ function Studio() {
   
   // Document selection for chat & generation context
   const [selectedDocs, setSelectedDocs] = useState(new Set());
+  const artifactScope = JSON.stringify([Array.from(selectedDocs).sort(), documents.map(doc => doc.id), activeNotebook?.provider, activeNotebook?.model_name, activeNotebook?.base_url]);
+  const artifactScopeRef = useRef(artifactScope);
+  artifactScopeRef.current = artifactScope;
 
   // Sidebar Visibility & Persistence
   const [showLeftSidebar, setShowLeftSidebar] = useState(() => {
@@ -466,6 +469,12 @@ function Studio() {
   const [showTimelineModal, setShowTimelineModal] = useState(false);
   const [timelineData, setTimelineData] = useState(null);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
+  useEffect(() => {
+    setMindmapData(null);
+    setTimelineData(null);
+    setComparisonResult('');
+    setAudioUrl(null);
+  }, [artifactScope]);
 
   // Shortcuts & Share modals
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
@@ -827,7 +836,7 @@ function Studio() {
           </div>
 
           <div class="bold" style="margin-bottom: 15px; font-size: 14px;">PHẦN I: CÂU HỎI TRẮC NGHIỆM (${studyGuide.quiz.length} câu)</div>
-          
+
           <div>
             ${questionsHtml}
           </div>
@@ -1056,16 +1065,19 @@ function Studio() {
     setShowMindmapModal(true);
     if (!mindmapData) {
       setLoadingMindmap(true);
+      const scope = artifactScope;
       try {
-        const res = await fetch(`/api/notebooks/${activeNotebook.id}/mindmap`);
-        const data = await res.json();
+        const params = new URLSearchParams();
+        selectedDocs.forEach(name => params.append('selected_documents', name));
+        const data = await requestJson(`/api/notebooks/${activeNotebook.id}/mindmap?${params}`);
+        if (artifactScopeRef.current !== scope) return;
         if (data.mindmap) {
           setMindmapData(data.mindmap);
         } else {
           await handleRegenerateMindmap();
         }
       } catch (e) {
-        console.error(e);
+        showToast('Không thể mở sơ đồ: ' + getErrorMessage(e));
       } finally {
         setLoadingMindmap(false);
       }
@@ -1075,6 +1087,7 @@ function Studio() {
   const handleRegenerateMindmap = async (topic = "") => {
     if (!requireSources() || loadingMindmap) return false;
     setLoadingMindmap(true);
+    const scope = artifactScope;
     try {
       const res = await fetch(`/api/notebooks/${activeNotebook.id}/mindmap/generate`, {
         method: 'POST',
@@ -1089,7 +1102,7 @@ function Studio() {
         throw new Error(errJson.detail || `Lỗi máy chủ (${res.status})`);
       }
       const data = await res.json();
-      if (data.mindmap) {
+      if (data.mindmap && artifactScopeRef.current === scope) {
         setMindmapData(data.mindmap);
       }
       return true;
@@ -1107,20 +1120,19 @@ function Studio() {
     setShowTimelineModal(true);
     if (!timelineData) {
       setLoadingTimeline(true);
+      const scope = artifactScope;
       try {
-        const res = await fetch(`/api/notebooks/${activeNotebook.id}/timeline-outline`);
-        if (res.ok) {
-          const data = await res.json();
+        const params = new URLSearchParams();
+        selectedDocs.forEach(name => params.append('selected_documents', name));
+        const data = await requestJson(`/api/notebooks/${activeNotebook.id}/timeline-outline?${params}`);
+        if (artifactScopeRef.current !== scope) return;
           if (data.timeline_outline) {
             setTimelineData(data.timeline_outline);
           } else {
             await handleRegenerateTimeline();
           }
-        } else {
-          await handleRegenerateTimeline();
-        }
       } catch (e) {
-        console.error(e);
+        showToast('Không thể mở dòng thời gian: ' + getErrorMessage(e));
       } finally {
         setLoadingTimeline(false);
       }
@@ -1130,6 +1142,7 @@ function Studio() {
   const handleRegenerateTimeline = async (topic = "") => {
     if (!requireSources() || loadingTimeline) return false;
     setLoadingTimeline(true);
+    const scope = artifactScope;
     try {
       const res = await fetch(`/api/notebooks/${activeNotebook.id}/timeline-outline/generate`, {
         method: 'POST',
@@ -1144,7 +1157,7 @@ function Studio() {
         throw new Error(errJson.detail || `Lỗi máy chủ (${res.status})`);
       }
       const data = await res.json();
-      if (data.timeline_outline) {
+      if (data.timeline_outline && artifactScopeRef.current === scope) {
         setTimelineData(data.timeline_outline);
       }
       return true;
@@ -1296,7 +1309,7 @@ function Studio() {
       formData.append('url', urlToSubmit);
       formData.append('notebook_id', activeNotebook.id);
 
-      await requestJson('/api/ingest/url', {
+      const result = await requestJson('/api/ingest/url', {
         method: 'POST',
         body: formData
       });
@@ -1304,7 +1317,7 @@ function Studio() {
       setUrlInputValue('');
       setShowUrlInput(false);
       await refreshSources();
-      showToast('Đã thêm nguồn từ đường dẫn.');
+      showToast(result.warning || 'Đã thêm nguồn từ đường dẫn.');
       setMobileActiveTab('chat');
       return true;
     } catch (e) {
@@ -1459,7 +1472,7 @@ function Studio() {
         if (data.type === 'saved') {
           setMessages(prev => prev.map(message => {
             if (message.clientId === `${clientId}-user`) return { ...message, id: data.user_msg_id };
-            if (message.clientId === clientId) return { ...message, id: data.assistant_msg_id, status: null };
+            if (message.clientId === clientId) return { ...message, id: data.assistant_msg_id, status: null, responseStatus: data.status };
             return message;
           }));
         }
@@ -2280,6 +2293,8 @@ function Studio() {
                       ? (isDark ? 'bg-[#252830] border border-white/10 text-white' : 'bg-blue-600 border border-blue-700 text-white') + ' rounded-tr-sm' 
                       : (isDark ? 'bg-[#181a20] border border-white/10 text-gray-100' : 'bg-white border border-slate-200 text-slate-800 shadow-sm') + ' rounded-tl-sm w-full'
                   }`}>
+                    {(msg.responseStatus || msg.status) === 'interrupted' && <p className="text-xs text-amber-500 mb-2">Câu trả lời đã bị ngắt.</p>}
+                    {(msg.responseStatus || msg.status) === 'error' && <p role="alert" className="text-xs text-red-500 mb-2">Lần trả lời này gặp lỗi. Bạn có thể gửi lại câu hỏi.</p>}
                     {/* Action buttons on message hover: TTS, Pin Note, Copy, Delete */}
                     <div className={`message-actions flex justify-end gap-1 mb-1 opacity-100 lg:opacity-0 lg:group-hover/msg:opacity-100 focus-within:opacity-100 transition z-10 ${msg.role === 'user' ? 'user-actions' : ''}`}>
                       {msg.content && (
@@ -3091,6 +3106,7 @@ function Studio() {
                 <p className="text-xs py-6 text-center leading-relaxed opacity-70">{guideError ? 'Chưa thể tạo cẩm nang. Xem thông báo phía trên và thử lại.' : guideStatus === 'not_found' ? 'Bấm Tạo học liệu để bắt đầu.' : 'Đang kiểm tra cẩm nang...'}</p>
               ) : (
                 <div className="space-y-3.5 text-xs">
+                  {studyGuide.provenance?.sources && <p className="text-xs text-gray-500 break-words">Cẩm nang được tạo từ: {studyGuide.provenance.sources.join(', ')}. Thay lựa chọn nguồn rồi bấm Tạo học liệu để tạo bản khác.</p>}
                   {studyGuide.summary && (
                     <div>
                       <h4 className={`font-semibold mb-1 ${isDark ? 'text-gray-300' : 'text-slate-700'}`}>Tóm tắt cốt lõi:</h4>

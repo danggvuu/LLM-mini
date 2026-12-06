@@ -10,17 +10,60 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from src.utils.config import settings
+
+_IS_WINDOWS = os.name == "nt"
+
 
 def find_opencode():
-    configured = os.environ.get("RAG_OPENCODE_BIN")
+    configured = os.environ.get("RAG_OPENCODE_BIN") or settings.opencode_bin
     executable = shutil.which(configured or "opencode")
     if executable or configured:
         return executable
-    for name in (".opencode/bin/opencode", ".local/bin/opencode"):
-        candidate = Path.home() / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+    names = (".opencode/bin/opencode", ".local/bin/opencode")
+    if _IS_WINDOWS:
+        names = (".opencode/bin/opencode.exe", ".bun/bin/opencode.exe", "scoop/shims/opencode.exe")
+    candidates = [Path.home() / name for name in names]
+    if _IS_WINDOWS and os.environ.get("APPDATA"):
+        candidates.append(Path(os.environ["APPDATA"]) / "npm" / "opencode.cmd")
+    for candidate in candidates:
+        executable = shutil.which(str(candidate))
+        if executable:
+            return executable
     return None
+
+
+def _cli_command(executable, *arguments):
+    if not _IS_WINDOWS or Path(executable).suffix.lower() not in (".cmd", ".bat"):
+        return [executable, *arguments]
+    # npm installs a cmd shim on Windows. Invoke it explicitly; prompt and key
+    # always travel through stdin/environment, never through this shell string.
+    if any(any(char in value for char in ('"', '%', '\r', '\n')) for value in (executable, *arguments)):
+        raise RuntimeError("Đường dẫn OpenCode CLI không được chứa dấu nháy kép, dấu % hoặc xuống dòng. Dùng RAG_OPENCODE_BIN trỏ tới opencode.exe.")
+    command_processor = os.environ.get("COMSPEC") or str(Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32" / "cmd.exe")
+    quoted_arguments = " ".join(f'"{argument}"' for argument in arguments)
+    return f'"{command_processor}" /d /s /c ""{executable}" {quoted_arguments}"'
+
+
+def get_opencode_status():
+    """Check CLI discovery/version without making a model request or reading keys."""
+    executable = find_opencode()
+    result = {"installed": bool(executable), "supported": False, "version": None}
+    if not executable:
+        return {**result, "message": "Chưa tìm thấy OpenCode CLI. Cài trên máy chạy backend, thêm vào PATH hoặc đặt RAG_OPENCODE_BIN trong .env, rồi khởi động lại ứng dụng."}
+    try:
+        version = subprocess.run(_cli_command(executable, "--version"), capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        return {**result, "message": "Không chạy được OpenCode CLI. Kiểm tra PATH hoặc RAG_OPENCODE_BIN trên máy chạy backend."}
+    match = re.search(r"\bv?(\d+)\.(\d+)\.(\d+)", version.stdout)
+    if match:
+        result["version"] = ".".join(match.groups())
+    result["supported"] = bool(not version.returncode and match and int(match[1]) == 2 and int(match[2]) >= 3)
+    result["message"] = (
+        f"Đã tìm thấy OpenCode CLI {result['version']}. Dùng nút Kiểm tra OpenCode CLI để xác nhận key và model."
+        if result["supported"] else "Adapter cần OpenCode CLI 2.3 trở lên thuộc nhánh 2.x. Kiểm tra phiên bản bằng opencode --version."
+    )
+    return result
 
 
 def _stop_process(process):
@@ -42,9 +85,6 @@ def _stop_process(process):
 
 
 def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, timeout=300):
-    executable = find_opencode()
-    if not executable:
-        raise RuntimeError("Chưa tìm thấy OpenCode CLI. Cài OpenCode 2.3 trở lên trên máy chạy backend và thêm vào PATH, hoặc đặt RAG_OPENCODE_BIN.")
     model_name = (model_name or "").strip()
     if not model_name or len(model_name) > 200 or any(ord(char) < 32 for char in model_name):
         raise RuntimeError("Nhập Model ID hợp lệ cho OpenCode CLI, ví dụ gpt-6.1-sol.")
@@ -62,13 +102,10 @@ def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, time
     if path.endswith("/models"):
         raise RuntimeError("Base URL không được kết thúc bằng /models. Dùng địa chỉ API gốc, thường kết thúc bằng /v1.")
     endpoint = urlunsplit((url.scheme, url.netloc, path, "", ""))
-    try:
-        version = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        raise RuntimeError("Không chạy được OpenCode CLI. Kiểm tra bản cài trên máy chạy backend.") from None
-    match = re.search(r"\bv?(\d+)\.(\d+)\.(\d+)", version.stdout)
-    if version.returncode or not match or int(match[1]) != 2 or int(match[2]) < 3:
-        raise RuntimeError("Adapter này cần OpenCode CLI phiên bản 2.3 trở lên thuộc nhánh 2.x để áp dụng đúng cấu hình và quyền công cụ.")
+    status = get_opencode_status()
+    if not status["supported"]:
+        raise RuntimeError(status["message"])
+    executable = find_opencode()
 
     with tempfile.TemporaryDirectory(prefix="notebooklm-opencode-") as directory:
         root = Path(directory)
@@ -121,7 +158,7 @@ def generate_opencode(prompt, system_prompt, model_name, api_key, base_url, time
         config_dir.mkdir()
         for destination in (config_dir / "opencode.json", workspace / "opencode.json"):
             destination.write_text(json.dumps(config), encoding="utf-8")
-        command = [executable, "--standalone", "run", "--format", "json", "--agent", "notebooklm", "--model", "notebooklm/selected", "--title", "NotebookLM request", "--archived"]
+        command = _cli_command(executable, "--standalone", "run", "--format", "json", "--agent", "notebooklm", "--model", "notebooklm/selected", "--title", "NotebookLM request", "--archived")
         try:
             process = subprocess.Popen(
                 command, cwd=str(workspace), env=environment,

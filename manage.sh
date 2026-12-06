@@ -44,7 +44,7 @@ case "$ACTION" in
         echo "🌐 Đang khởi chạy máy chủ FastAPI tại: http://localhost:8000"
         echo "🛑 Nhấn Ctrl + C để dừng hệ thống."
         echo ""
-        exec python3 -m uvicorn src.api.api:app --host 0.0.0.0 --port 8000 --reload
+        exec python3 -m uvicorn src.api.api:app --host 127.0.0.1 --port 8000 --reload
         ;;
 
     health|check)

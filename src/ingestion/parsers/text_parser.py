@@ -16,27 +16,25 @@ class TextParser:
             return True
         return False
 
-    def parse(self, text_or_path: str, source_metadata: Optional[dict] = None) -> DocumentNode:
-        text_content = ""
-        source_name = "Raw Text"
+    def parse_file(self, path: str, source_metadata: Optional[dict] = None) -> DocumentNode:
+        """Explicit filesystem entry point, used only for a selected local file."""
+        with open(path, 'r', encoding='utf-8-sig') as source:
+            return self.parse_text(source.read(), {"source_file": os.path.basename(path), **(source_metadata or {})})
 
-        if os.path.exists(text_or_path):
-            source_name = os.path.basename(text_or_path)
-            with open(text_or_path, 'r', encoding='utf-8') as f:
-                text_content = f.read()
-        else:
-            text_content = text_or_path
+    def parse(self, text: str, source_metadata: Optional[dict] = None) -> DocumentNode:
+        """Parse literal text. Request content is never interpreted as a path."""
+        return self.parse_text(text, source_metadata)
 
-        # Xây dựng metadata
-        meta = source_metadata or {}
-        meta["source_file"] = source_name
+    def parse_text(self, text_content: str, source_metadata: Optional[dict] = None) -> DocumentNode:
+        meta = dict(source_metadata or {})
+        meta.setdefault("source_file", meta.get("filename", "Raw Text"))
         meta["parser"] = "TextParser"
 
         # Khởi tạo Document Tree
         doc_node = DocumentNode(metadata=meta)
         
         # Tách văn bản thành các khối dựa vào dòng trống
-        blocks = text_content.split('\n\n')
+        blocks = text_content.replace('\r\n', '\n').replace('\r', '\n').split('\n\n')
 
         for block in blocks:
             block = block.strip()
@@ -44,7 +42,7 @@ class TextParser:
                 continue
 
             # Phân loại khối
-            if '\n' not in block and self._is_heading(block):
+            if '\n' not in block and block.isupper() and len(block) < 100 and len(blocks) > 1:
                 # Là tiêu đề
                 doc_node.add_child(HeadingNode(level=2, content=block))
             else:

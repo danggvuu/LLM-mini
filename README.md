@@ -11,9 +11,44 @@ Dự án cho phép bạn tải lên tài liệu cá nhân (PDF, DOCX, PPTX, HTML
 
 ## Chạy trên Windows
 
-Nhấp đúp `run_windows.bat`. Launcher tự chuẩn bị môi trường Python, chạy backend và mở giao diện React tại `http://127.0.0.1:8000` khi ứng dụng sẵn sàng. Giữ cửa sổ terminal mở trong lúc sử dụng; nhấn `Ctrl+C` để dừng.
+Cài **Python 3.11 trở lên** và bật tùy chọn thêm Python vào PATH, sau đó bấm đúp `run_windows.bat`. Launcher tạo `.venv`, cài các thư viện Python và mở `http://localhost:8000` sau khi backend sẵn sàng. Giữ cửa sổ launcher mở trong khi dùng ứng dụng. Không sao chép `.venv` từ macOS/Linux sang Windows.
 
-Nếu ứng dụng đang chạy, nhấp đúp lại launcher để mở giao diện. Bản frontend trong `frontend/dist` được phục vụ cùng backend; nếu thiếu, launcher tự cài dependency bằng npm rồi build (cần Node.js). Lệnh `manage.bat dev` cũng tự mở giao diện và bật reload backend.
+Bản giao diện đã build nằm trong `frontend/dist`, vì vậy bình thường không cần Node.js. Nếu thư mục này bị thiếu hoặc muốn build lại sau khi sửa giao diện, cài Node.js LTS rồi chạy `run_windows.bat --rebuild`; launcher sẽ cài dependency frontend trước khi build. Dùng `--no-browser` để khởi động mà không mở trình duyệt. Nếu NotebookLM đã chạy ở cổng 8000, launcher mở lại ứng dụng hiện có.
+
+Lệnh `manage.bat dev` cũng tự mở giao diện và bật reload backend, tương đương `run_windows.bat --reload`. Có thể kết hợp cờ, ví dụ `run_windows.bat --reload --no-browser`.
+
+Ứng dụng mặc định **không tự chạy khi đăng nhập Windows**. Sau khi chạy launcher thành công một lần, có thể bật tính năng này trong terminal tại thư mục dự án:
+
+```bat
+manage.bat autostart on
+manage.bat autostart status
+manage.bat autostart off
+```
+
+`on` tạo shortcut trong Startup của tài khoản Windows hiện tại, không cần quyền admin. Khi đăng nhập, ứng dụng chạy trong cửa sổ thu nhỏ; mở `http://localhost:8000` để sử dụng. `off` gỡ shortcut cho những lần đăng nhập sau. Đóng cửa sổ launcher để dừng ứng dụng đang chạy. Nếu đổi vị trí thư mục dự án, tắt startup trước khi di chuyển và bật lại ở vị trí mới.
+
+## Dùng API key qua OpenCode CLI
+
+Ứng dụng gọi **OpenCode CLI thật** trên máy chạy backend. Adapter hiện hỗ trợ CLI **2.3+ thuộc nhánh 2.x** và endpoint upstream có **Responses API**.
+
+1. Cài [OpenCode CLI](https://opencode.ai/docs/) trên máy chạy backend. Kiểm tra bằng `opencode --version`.
+2. Trong ứng dụng, mở **Cài đặt → OpenCode CLI**. Mục này hiển thị phiên bản CLI được tìm thấy.
+3. Nhập **Base URL của nhà cung cấp** (ví dụ `https://gateway.example/v1`), **Model ID upstream nguyên gốc** và **API key**. Có thể nhập URL kết thúc bằng `/responses`; không nhập `/models`.
+4. Bấm **Kiểm tra OpenCode CLI** để gửi một câu hỏi thử qua CLI. Khi có phản hồi thành công, chọn **OpenCode CLI** làm nhà cung cấp mặc định và lưu.
+5. Tạo sổ tay mới với **OpenCode CLI**. Với sổ tay cũ, mở **Quản lý & Tải Mô hình AI → Thêm model tùy chỉnh**, chọn **OpenCode CLI**, nhập model và Base URL rồi **Lưu model & chọn dùng**. Có thể để trống key để dùng key đã lưu ở Cài đặt NotebookLM.
+
+Cũng có thể nhập cấu hình vào `.env`:
+
+```dotenv
+RAG_LLM_PROVIDER=opencode
+RAG_OPENCODE_BASE_URL=https://gateway.example/v1
+RAG_OPENCODE_MODEL=your-upstream-model-id
+RAG_OPENCODE_API_KEY=your-api-key
+# Nếu CLI không có trong PATH, bỏ dấu # và sửa đường dẫn:
+# RAG_OPENCODE_BIN=C:/Users/your-user/AppData/Roaming/npm/opencode.cmd
+```
+
+Khởi động lại backend sau khi sửa `.env` hoặc cài CLI. Cài đặt đã lưu trong ứng dụng được ưu tiên hơn các giá trị mặc định từ `.env`. Key nhập ở mục OpenCode được lưu trong Cài đặt NotebookLM; bridge dùng workspace tạm cho mỗi yêu cầu. Kết quả được hiển thị sau khi CLI trả lời xong. Nút kiểm tra bản cài chỉ xác nhận CLI; nút kiểm tra kết nối mới xác nhận endpoint, key và model có hoạt động cùng nhau.
 
 ## Chạy bằng Docker
 
@@ -22,6 +57,8 @@ docker compose up --build
 ```
 
 Mở `http://localhost:8000`. Compose chỉ publish cổng trên loopback của máy host; không đổi thành `0.0.0.0` nếu chưa cấu hình bảo vệ truy cập. Ollama phải chạy trên máy host để Docker kết nối qua `host.docker.internal:11434`. Nếu model embedding chưa có trong cache, mặc định ứng dụng không tải model âm thầm; bật `RAG_ALLOW_MODEL_DOWNLOAD=true` nếu muốn tải và lưu cache trong `model_cache/`.
+
+Docker image mặc định chưa kèm OpenCode CLI. Để dùng provider OpenCode trong Docker, cần cài CLI trong container; bản cài trên Windows host không được container tự sử dụng.
 
 ## Chạy khi phát triển
 

@@ -165,7 +165,7 @@ class CritiqueAndActionGenerator:
         **llm_kwargs
     ) -> Dict[str, Any]:
         logger.info(f"Đang tạo Báo cáo Phản biện (nb={self.notebook_id}, selected={selected_documents})")
-        context = self._collect_context(source_filter=source_filter, selected_documents=selected_documents)
+        context = self._full_context(source_filter, selected_documents, llm_kwargs)
         if not context.strip():
             return {"error": "Chưa có tài liệu nào được chọn hoặc nạp vào sổ tay để phân tích phản biện."}
 
@@ -198,7 +198,7 @@ NỘI DUNG TÀI LIỆU:
         **llm_kwargs
     ) -> Dict[str, Any]:
         logger.info(f"Đang tạo Action Plan (nb={self.notebook_id}, selected={selected_documents})")
-        context = self._collect_context(source_filter=source_filter, selected_documents=selected_documents)
+        context = self._full_context(source_filter, selected_documents, llm_kwargs)
         if not context.strip():
             return {"error": "Chưa có tài liệu nào được chọn hoặc nạp vào sổ tay để lập kế hoạch hành động."}
 
@@ -219,3 +219,17 @@ NỘI DUNG TÀI LIỆU:
 """
         res = self._call_llm(prompt, system_prompt, llm_kwargs)
         return {"content": res}
+
+    def _full_context(self, source_filter, selected_documents, llm_kwargs):
+        from .context import condense_context
+        if self.sm is None:
+            return self._collect_context(source_filter, selected_documents)
+        docs = self.sm.get_documents(self.notebook_id)
+        selected = selected_documents if selected_documents is not None else ([source_filter] if source_filter else None)
+        sections = []
+        for doc in docs:
+            if selected is None or doc['filename'] in selected:
+                text = '\n'.join(self.store.get_chunks_by_document(self.notebook_id, doc['filename'], limit=None))
+                if text.strip():
+                    sections.append(f"[Nguồn: {doc['filename']}]\n{text}")
+        return condense_context(self.llm, '\n\n'.join(sections), llm_kwargs)

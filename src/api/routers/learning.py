@@ -1,9 +1,10 @@
 import uuid
 import logging
 import re
+import json
 from datetime import datetime
 from typing import Optional, List, Literal
-from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request, Query
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -11,6 +12,8 @@ from src.learning.evaluator import Evaluator
 from src.learning.mindmap_generator import MindmapGenerator
 from src.learning.timeline_generator import TimelineOutlineGenerator
 from src.llm.llm_client import validate_generated_text
+from src.learning.artifact_scope import artifact_scope
+from src.utils.locks import notebook_lock
 from src.api.deps import (
     get_session_manager,
     get_vector_store,
@@ -162,12 +165,21 @@ def review_srs_card(notebook_id: str, payload: SrsReviewRequest):
     return {"status": "success", "card": res}
 
 @router.get("/api/notebooks/{notebook_id}/mindmap")
-def get_mindmap_endpoint(notebook_id: str):
+def get_mindmap_endpoint(notebook_id: str, selected_documents: Optional[List[str]] = Query(default=None)):
     """Lấy sơ đồ tư duy đã sinh."""
     _validate_notebook_id(notebook_id)
     sm = get_session_manager()
-    sg = sm.get_study_guide(notebook_id)
-    return {"mindmap": sg.get("mindmap") if sg else None}
+    return _get_scoped_artifact(sm, notebook_id, "mindmap", selected_documents)
+
+
+def _get_scoped_artifact(sm, notebook_id, kind, selected_documents):
+    notebook = sm.get_notebook(notebook_id)
+    if not notebook:
+        raise HTTPException(status_code=404, detail="Notebook not found")
+    docs = select_notebook_documents(sm, notebook_id, selected_documents)
+    key, provenance = artifact_scope(notebook, resolve_llm_config(notebook), docs)
+    saved = sm.get_studio_report(notebook_id, kind, key)
+    return {kind: json.loads(saved["content"]) if saved else None, "provenance": provenance}
 
 @router.post("/api/notebooks/{notebook_id}/mindmap/generate")
 async def generate_mindmap_endpoint(notebook_id: str, payload: MindmapRequest = MindmapRequest()):
@@ -183,10 +195,11 @@ async def generate_mindmap_endpoint(notebook_id: str, payload: MindmapRequest = 
 
     try:
         vs = await run_in_threadpool(get_vector_store)
-        all_text = await run_in_threadpool(collect_document_context, vs, notebook_id, docs, limit=12)
-
         provider, model_name, api_key, base_url, is_private = resolve_llm_config(notebook)
         llm = get_llm_engine()
+        config = (provider, model_name, api_key, base_url, is_private)
+        all_text = await run_in_threadpool(collect_document_context, vs, notebook_id, docs, llm=llm,
+                                          llm_kwargs=dict(provider=provider, model_name=model_name, api_key=api_key, base_url=base_url, is_private=is_private))
         generator = MindmapGenerator(llm, sm)
         mindmap = await run_in_threadpool(
             generator.generate,
@@ -200,18 +213,20 @@ async def generate_mindmap_endpoint(notebook_id: str, payload: MindmapRequest = 
             api_key=api_key,
             base_url=base_url
         )
-        return {"status": "success", "mindmap": mindmap}
+        key, provenance = artifact_scope(notebook, config, docs)
+        if not sm.save_studio_report(notebook_id, "mindmap", key, json.dumps(mindmap, ensure_ascii=False), source_revision):
+            raise ValueError("Nguồn đã thay đổi. Vui lòng tạo lại sơ đồ.")
+        return {"status": "success", "mindmap": mindmap, "provenance": provenance}
     except Exception as e:
         logger.error(f"Lỗi tạo Mindmap: {e}")
         raise HTTPException(status_code=400, detail=f"Không thể tạo sơ đồ tư duy: {str(e)}")
 
 @router.get("/api/notebooks/{notebook_id}/timeline-outline")
-def get_timeline_outline_endpoint(notebook_id: str):
+def get_timeline_outline_endpoint(notebook_id: str, selected_documents: Optional[List[str]] = Query(default=None)):
     """Lấy dòng thời gian & dàn ý bài học đã lưu."""
     _validate_notebook_id(notebook_id)
     sm = get_session_manager()
-    sg = sm.get_study_guide(notebook_id)
-    return {"timeline_outline": sg.get("timeline_outline") if sg else None}
+    return _get_scoped_artifact(sm, notebook_id, "timeline_outline", selected_documents)
 
 @router.post("/api/notebooks/{notebook_id}/timeline-outline/generate")
 async def generate_timeline_outline_endpoint(notebook_id: str, payload: TimelineRequest = TimelineRequest()):
@@ -227,10 +242,11 @@ async def generate_timeline_outline_endpoint(notebook_id: str, payload: Timeline
 
     try:
         vs = await run_in_threadpool(get_vector_store)
-        all_text = await run_in_threadpool(collect_document_context, vs, notebook_id, docs, limit=12)
-
         provider, model_name, api_key, base_url, is_private = resolve_llm_config(notebook)
         llm = get_llm_engine()
+        config = (provider, model_name, api_key, base_url, is_private)
+        all_text = await run_in_threadpool(collect_document_context, vs, notebook_id, docs, llm=llm,
+                                          llm_kwargs=dict(provider=provider, model_name=model_name, api_key=api_key, base_url=base_url, is_private=is_private))
         generator = TimelineOutlineGenerator(llm, sm)
         data = await run_in_threadpool(
             generator.generate,
@@ -244,7 +260,10 @@ async def generate_timeline_outline_endpoint(notebook_id: str, payload: Timeline
             api_key=api_key,
             base_url=base_url
         )
-        return {"status": "success", "timeline_outline": data}
+        key, provenance = artifact_scope(notebook, config, docs)
+        if not sm.save_studio_report(notebook_id, "timeline_outline", key, json.dumps(data, ensure_ascii=False), source_revision):
+            raise ValueError("Nguồn đã thay đổi. Vui lòng tạo lại dòng thời gian.")
+        return {"status": "success", "timeline_outline": data, "provenance": provenance}
     except Exception as e:
         logger.error(f"Lỗi tạo Timeline: {e}")
         raise HTTPException(status_code=400, detail=f"Không thể trích xuất dòng thời gian & dàn ý: {str(e)}")
@@ -266,7 +285,6 @@ def create_notebook_note(notebook_id: str, payload: NoteItemRequest):
         raise HTTPException(status_code=404, detail="Notebook not found")
     if not payload.content or not payload.content.strip():
         raise HTTPException(status_code=400, detail="Nội dung ghi chú không được để trống")
-    notes = _load_notes(notebook_id)
     new_note = {
         "id": f"note_{uuid.uuid4().hex}",
         "title": payload.title.strip() if payload.title else "Ghi chú",
@@ -274,8 +292,10 @@ def create_notebook_note(notebook_id: str, payload: NoteItemRequest):
         "source": payload.source or "manual",
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
-    notes.insert(0, new_note)
-    _save_notes(notebook_id, notes)
+    with notebook_lock(get_session_manager().db_path, notebook_id):
+        notes = _load_notes(notebook_id)
+        notes.insert(0, new_note)
+        _save_notes(notebook_id, notes)
     return {"message": "Đã lưu ghi chú thành công", "note": new_note, "notes": notes}
 
 @router.delete("/api/notebooks/{notebook_id}/notes/{note_id}")
@@ -284,9 +304,10 @@ def delete_notebook_note(notebook_id: str, note_id: str):
     _validate_notebook_id(notebook_id)
     if not get_session_manager().get_notebook(notebook_id):
         raise HTTPException(status_code=404, detail="Notebook not found")
-    notes = _load_notes(notebook_id)
-    new_notes = [n for n in notes if n.get("id") != note_id]
-    _save_notes(notebook_id, new_notes)
+    with notebook_lock(get_session_manager().db_path, notebook_id):
+        notes = _load_notes(notebook_id)
+        new_notes = [n for n in notes if n.get("id") != note_id]
+        _save_notes(notebook_id, new_notes)
     return {"message": "Đã xóa ghi chú", "notes": new_notes}
 
 @router.post("/api/notebooks/{notebook_id}/notes/synthesize")

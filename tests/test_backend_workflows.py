@@ -797,6 +797,65 @@ def test_opencode_settings_keep_key_private_and_support_masked_updates(backend):
     assert not backend.sm.get_app_settings()["opencode_api_key"]
 
 
+def test_opencode_environment_defaults_are_private_and_saved_settings_take_priority(backend, monkeypatch):
+    monkeypatch.setenv("RAG_OPENCODE_BASE_URL", "https://environment.test/v1")
+    monkeypatch.setenv("RAG_OPENCODE_MODEL", "environment-model")
+    monkeypatch.setenv("RAG_OPENCODE_API_KEY", "environment-private-key")
+    settings = backend.sm.get_app_settings()
+    assert settings["opencode_model"] == "environment-model"
+    assert settings["opencode_base_url"] == "https://environment.test/v1"
+    assert settings["opencode_api_key"] == "environment-private-key"
+    public = backend.client.get("/api/settings")
+    assert public.json()["opencode_api_key_configured"] is True
+    assert "environment-private-key" not in public.text
+
+    backend.client.post("/api/settings", json={"opencode_model": "saved-model", "clear_api_keys": ["opencode_api_key"]})
+    settings = backend.sm.get_app_settings()
+    assert settings["opencode_model"] == "saved-model"
+    assert settings["opencode_api_key"] == ""
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_opencode_status_agrees_with_health_and_requires_supported_cli(backend, monkeypatch, supported):
+    from src.api.routers import system
+    backend.sm.save_app_settings({
+        "default_provider": "opencode", "opencode_model": "test-model",
+        "opencode_base_url": "https://gateway.test/v1", "opencode_api_key": "private-key",
+    })
+    monkeypatch.setattr(system, "get_opencode_status", lambda: {
+        "installed": True, "supported": supported, "version": "2.3.0" if supported else "1.0.0", "message": "CLI status",
+    })
+    monkeypatch.setattr(system.LLMEngine, "get_available_local_models", lambda **kwargs: {})
+    response = backend.client.get("/api/llm/opencode/status")
+    assert response.status_code == 200
+    assert response.json()["ready"] is supported
+    assert "private-key" not in response.text
+    status = backend.client.get("/api/llm/status").json()
+    assert status["ready"] is supported
+    health = backend.client.get("/api/system/health").json()
+    assert health["components"]["llm"]["active_provider_ready"] is supported
+    assert health["components"]["llm"]["provider_status"]["opencode"] is supported
+
+
+def test_opencode_connection_uses_saved_model_when_only_provider_is_supplied(backend, monkeypatch):
+    backend.sm.save_app_settings({
+        "opencode_model": "saved-model", "opencode_base_url": "https://gateway.test/v1", "opencode_api_key": "saved-key",
+    })
+    def generate(prompt, system, model, key, base_url):
+        assert (model, key, base_url) == ("saved-model", "saved-key", "https://gateway.test/v1")
+        yield "OK"
+    monkeypatch.setattr("src.llm.opencode_bridge.generate_opencode", generate)
+    result = backend.client.post("/api/llm/test-connection", json={"provider": "OpenCode"})
+    assert result.json()["success"] is True
+
+
+def test_readiness_identifies_notebooklm_for_windows_launcher(backend):
+    response = backend.client.get("/api/system/ready")
+    assert response.status_code == 200
+    assert response.json()["service"] == "notebooklm-mini"
+    assert response.json()["database"] is True
+
+
 @pytest.mark.parametrize("notebook_override", [False, True])
 def test_opencode_chat_resolves_credentials_and_preserves_citations(backend, monkeypatch, notebook_override):
     from src.llm.llm_client import LLMEngine

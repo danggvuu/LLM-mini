@@ -12,9 +12,7 @@ function Landing() {
           <span className="font-semibold text-xl tracking-tight text-gray-800">NotebookLM Mini</span>
         </div>
         <div className="flex items-center gap-6 text-sm font-medium text-gray-600">
-          <button className="hover:text-black transition-colors border-b-2 border-black pb-1">Tổng quan</button>
-          <button className="hover:text-black transition-colors">Gói</button>
-          <button className="hover:text-black transition-colors">Tải ứng dụng</button>
+          <button onClick={() => navigate('/dashboard')} className="hover:text-black transition-colors">Mở sổ tay</button>
         </div>
       </header>
 
