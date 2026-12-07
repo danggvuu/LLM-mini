@@ -825,6 +825,9 @@ def test_opencode_status_agrees_with_health_and_requires_supported_cli(backend, 
     monkeypatch.setattr(system, "get_opencode_status", lambda: {
         "installed": True, "supported": supported, "version": "2.3.0" if supported else "1.0.0", "message": "CLI status",
     })
+    monkeypatch.setattr(system, "get_desktop_status", lambda *args: {
+        "connected": False, "ready": False, "models": [], "default_model": "", "message": "Desktop unavailable",
+    })
     monkeypatch.setattr(system.LLMEngine, "get_available_local_models", lambda **kwargs: {})
     response = backend.client.get("/api/llm/opencode/status")
     assert response.status_code == 200
@@ -869,6 +872,16 @@ def test_desktop_connect_discovers_app_without_importing_keys(backend, monkeypat
     saved = backend.sm.get_app_settings()
     assert (saved["opencode_desktop_url"], saved["opencode_desktop_token"]) == ("", "")
     assert saved["opencode_api_key"] == "cli-secret"
+
+
+def test_desktop_setup_endpoint_installs_local_bridge_without_returning_credentials(backend, monkeypatch):
+    from src.api.routers import system
+    monkeypatch.setattr(system, "setup_desktop_bridge", lambda: {
+        "installed": True, "restart_required": True, "message": "Restart OpenCode App.",
+    })
+    result = backend.client.post("/api/llm/opencode-desktop/setup", json={})
+    assert result.status_code == 200
+    assert result.json() == {"installed": True, "restart_required": True, "message": "Restart OpenCode App."}
 
 
 def test_desktop_pairing_saves_only_connection_token_and_masks_it(backend, monkeypatch):

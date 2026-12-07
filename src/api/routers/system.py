@@ -8,7 +8,12 @@ from pydantic import BaseModel, Field
 
 from src.llm.llm_client import LLMEngine
 from src.llm.opencode_bridge import get_opencode_status
-from src.llm.opencode_desktop import get_desktop_status, redeem_pairing_link, OpenCodeDesktopError
+from src.llm.opencode_desktop import (
+    get_desktop_status,
+    redeem_pairing_link,
+    setup_desktop_bridge,
+    OpenCodeDesktopError,
+)
 from src.api.deps import (
     get_session_manager,
     get_vector_store,
@@ -67,6 +72,15 @@ class DesktopConnectionPayload(BaseModel):
 @router.get("/api/llm/opencode-desktop/status")
 def desktop_status_endpoint():
     return _desktop_status(get_session_manager().get_app_settings())
+
+
+@router.post("/api/llm/opencode-desktop/setup")
+def desktop_setup_endpoint():
+    """Install the local OpenCode plugin needed to discover Desktop v1."""
+    try:
+        return setup_desktop_bridge()
+    except OpenCodeDesktopError as exc:
+        return {"installed": False, "restart_required": False, "message": str(exc)}
 
 
 @router.post("/api/llm/opencode-desktop/connect")
@@ -305,7 +319,7 @@ def get_llm_status():
         "groq": "Nhập GROQ_API_KEY trong Cài đặt",
         "openrouter": "Nhập OPENROUTER_API_KEY trong Cài đặt",
         "opencode": "Cài OpenCode CLI 2.3 trở lên và nhập Model ID, Base URL trong mục OpenCode CLI ở Cài đặt",
-        "opencode_desktop": "Mở OpenCode App có server v2, thêm model trong app rồi vào Cài đặt → OpenCode App → Kết nối app.",
+        "opencode_desktop": "Mở OpenCode App, thêm model và API key, rồi vào Cài đặt → OpenCode App → thiết lập cầu nối một lần nếu được yêu cầu và kết nối app.",
         "custom": "Nhập Base URL và Model ID trong mục OpenAI-compatible tùy chỉnh ở Cài đặt",
     }
     return {

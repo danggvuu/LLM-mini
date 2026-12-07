@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 
-export default function OpenCodeDesktopSettings({ settings, onChange, onConnect, onTest, status, busy, connecting, testing, result, isDark }) {
+export default function OpenCodeDesktopSettings({ settings, onChange, onConnect, onSetup, setupResult, onTest, status, busy, connecting, settingUp, testing, result, isDark }) {
   const [pairingLink, setPairingLink] = useState('');
   const muted = isDark ? 'text-gray-400' : 'text-slate-600';
   const input = `w-full rounded-xl border px-3 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 ${isDark ? 'bg-[#121316] border-white/15 text-white' : 'bg-white border-slate-300 text-slate-900'}`;
@@ -22,7 +22,12 @@ export default function OpenCodeDesktopSettings({ settings, onChange, onConnect,
         <li>Giữ app mở trên cùng máy và tài khoản chạy NotebookLM, rồi bấm Kết nối app.</li>
         <li>Chọn model bên dưới, kiểm tra phản hồi và chọn OpenCode App làm nhà cung cấp mặc định.</li>
       </ol>
-      <p className={`text-xs leading-relaxed ${muted}`}>NotebookLM dùng tài khoản và model do app quản lý. Cần Desktop dùng server v2 có API tạo văn bản; bản chạy server v1 cần được cập nhật.</p>
+      <p className={`text-xs leading-relaxed ${muted}`}>NotebookLM dùng tài khoản và model do app quản lý. App v1 cần cài cầu nối một lần để NotebookLM tự nhận địa chỉ server và mật khẩu local; app v2 có thể tự nhận đăng ký server.</p>
+      <button type="button" onClick={onSetup} disabled={busy} className={`${button} flex items-center gap-2`}>
+        {settingUp && <RefreshCw size={13} className="animate-spin" />}
+        {settingUp ? 'Đang thiết lập cầu nối...' : 'Thiết lập cầu nối trên máy này'}
+      </button>
+      {setupResult && <p role={setupResult.installed ? 'status' : 'alert'} className={`text-xs leading-relaxed break-words ${setupResult.installed ? isDark ? 'text-green-300' : 'text-green-800' : isDark ? 'text-amber-300' : 'text-amber-800'}`}>{setupResult.message}</p>}
       <button type="button" onClick={connect} disabled={busy} className={`${button} flex items-center gap-2`}>
         {connecting && <RefreshCw size={13} className="animate-spin" />}
         {connecting ? 'Đang kết nối app...' : 'Kết nối app & tải model'}

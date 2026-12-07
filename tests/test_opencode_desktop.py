@@ -31,6 +31,7 @@ def model(**overrides):
 
 @pytest.fixture
 def app_api(monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop, '_inherited_desktop_connections', lambda: [])
     registration = tmp_path / 'service.json'
     registration.write_text(json.dumps({'url': 'http://127.0.0.1:49374', 'pid': 1234, 'version': '2.4.5', 'password': 'app-server-secret'}))
     monkeypatch.setattr(desktop, '_registration_paths', lambda: [registration])
@@ -125,7 +126,7 @@ def test_missing_desktop_never_starts_a_cli(app_api, monkeypatch):
     monkeypatch.setattr(subprocess, 'Popen', lambda *args, **kwargs: pytest.fail('Must not start anything'))
     result = desktop.get_desktop_status()
     assert result['connected'] is False
-    assert 'Mở Desktop' in result['message']
+    assert 'Thiết lập kết nối' in result['message']
     assert not app_api[1]
 
 
@@ -138,6 +139,82 @@ def test_discovery_paths_include_windows_desktop_state_without_scanning_processe
     paths = desktop._registration_paths()
     assert paths[0] == tmp_path / 'state' / 'opencode' / 'service.json'
     assert tmp_path / 'AppData' / 'Roaming' / 'ai.opencode.desktop' / 'opencode' / 'service.json' in paths
+    assert paths[-1] == Path.home() / '.local' / 'state' / 'opencode' / 'notebooklm-desktop.json'
+
+
+def test_installs_self_contained_desktop_plugin_without_replacing_user_file(monkeypatch, tmp_path):
+    destination = tmp_path / 'opencode' / 'plugins' / 'notebooklm-mini.js'
+    monkeypatch.setattr(desktop, '_plugin_path', lambda: destination)
+    result = desktop.setup_desktop_bridge()
+    assert result['installed'] and result['restart_required']
+    source = destination.read_text()
+    assert 'OPENCODE_SERVER_PASSWORD' in source
+    assert 'apiKey' not in source and 'tool.execute' not in source
+    destination.write_text('// user owned')
+    with pytest.raises(desktop.OpenCodeDesktopError, match='Đã có plugin cùng tên'):
+        desktop.setup_desktop_bridge()
+    assert destination.read_text() == '// user owned'
+
+
+def test_plugin_discovery_uses_opencode_config_dir_or_xdg_config_home(monkeypatch, tmp_path):
+    monkeypatch.delenv('OPENCODE_CONFIG_DIR', raising=False)
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'xdg-config'))
+    assert desktop._plugin_path() == tmp_path / 'xdg-config' / 'opencode' / 'plugins' / 'notebooklm-mini.js'
+    override = tmp_path / 'explicit-opencode-config'
+    monkeypatch.setenv('OPENCODE_CONFIG_DIR', str(override))
+    assert desktop._plugin_path() == override / 'plugins' / 'notebooklm-mini.js'
+
+
+def test_v1_desktop_discovers_models_and_generates_in_a_tool_disabled_session(monkeypatch):
+    calls = []
+    providers = {'providers': [{
+        'id': 'account', 'key': 'never-forward-this',
+        'models': {
+            'study-model': {'id': 'study-model', 'name': 'Study model', 'capabilities': {'output': {'text': True}}},
+            'image-model': {'id': 'image-model', 'name': 'Image', 'capabilities': {'output': {'text': False}}},
+        },
+    }]}
+    config = {'model': 'account/study-model'}
+    session_id = 'ses_' + 'a' * 26
+
+    def request(session, method, url, **kwargs):
+        path = url.split(':49374')[-1]
+        calls.append((method, path, kwargs.get('json')))
+        if path == '/api/info':
+            return response({}, 404)
+        if path == '/global/health':
+            return response({'healthy': True, 'version': '1.19.5'})
+        if path == '/config/providers':
+            return response(providers)
+        if path == '/config':
+            return response(config)
+        if path == '/agent':
+            return response([{'name': 'notebooklm-mini'}])
+        if path == '/session':
+            return response({'id': session_id})
+        if path == f'/session/{session_id}/message':
+            return response({'info': {'role': 'assistant'}, 'parts': [{'type': 'text', 'text': 'Study answer [1]'}]})
+        if path in {f'/session/{session_id}/abort', f'/session/{session_id}'}:
+            return response(True) if method == 'DELETE' else response(True)
+        pytest.fail(f'Unexpected v1 app request: {method} {path}')
+
+    monkeypatch.setattr(requests.Session, 'request', request)
+    monkeypatch.setattr(desktop, '_registration_paths', lambda: [Path('/unused/service.json')])
+    monkeypatch.setattr(desktop, '_inherited_desktop_connections', lambda: [{'url': 'http://127.0.0.1:49374', 'pid': 4321, 'password': 'v1-secret'}])
+
+    result = desktop.get_desktop_status()
+    assert result['connected'] and result['protocol'] == 'v1'
+    assert result['version'] == '1.19.5'
+    assert result['models'] == [{'id': 'account/study-model', 'name': 'Study model', 'provider': 'account'}]
+    assert 'never-forward-this' not in json.dumps(result)
+    assert ''.join(desktop.generate_desktop('Question', 'Use citations', 'default')) == 'Study answer [1]'
+    message = next(body for method, path, body in calls if path.endswith('/message') and method == 'POST')
+    assert message['agent'] == 'notebooklm-mini'
+    assert message['model'] == {'providerID': 'account', 'modelID': 'study-model'}
+    assert message['tools'] == {'*': False}
+    create = next(body for method, path, body in calls if path == '/session')
+    assert create['permission'] == [{'permission': '*', 'pattern': '*', 'action': 'deny'}]
+    assert calls[-1][1] == f'/session/{session_id}'
 
 
 @pytest.mark.parametrize('name', ['upstream-only', 'provider/', '/model', 'provider/model#'])

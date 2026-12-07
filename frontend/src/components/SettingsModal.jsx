@@ -68,6 +68,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
   const [opencodeError, setOpencodeError] = useState('');
   const [desktopStatus, setDesktopStatus] = useState(null);
   const [connectingDesktop, setConnectingDesktop] = useState(false);
+  const [settingUpDesktop, setSettingUpDesktop] = useState(false);
+  const [desktopSetupResult, setDesktopSetupResult] = useState(null);
   const [settingsError, setSettingsError] = useState('');
   const [scanError, setScanError] = useState('');
   const [saveError, setSaveError] = useState('');
@@ -185,6 +187,31 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     }
   };
 
+  const setupDesktop = async () => {
+    if (pendingRef.current || !settingsLoaded) return;
+    pendingRef.current = true;
+    desktopController.current?.abort();
+    const controller = new AbortController();
+    desktopController.current = controller;
+    setSettingUpDesktop(true);
+    setDesktopSetupResult(null);
+    try {
+      const result = await requestJson('/api/llm/opencode-desktop/setup', {
+        method: 'POST', signal: controller.signal, body: '{}',
+      });
+      if (controller.signal.aborted) return;
+      if (typeof result?.installed !== 'boolean') throw new Error('Cầu nối chưa trả về kết quả thiết lập hợp lệ.');
+      setDesktopSetupResult(result);
+    } catch (error) {
+      if (!controller.signal.aborted) setDesktopSetupResult({ installed: false, message: getErrorMessage(error, 'Không thiết lập được cầu nối OpenCode App.') });
+    } finally {
+      if (!controller.signal.aborted) {
+        setSettingUpDesktop(false);
+        pendingRef.current = false;
+      }
+    }
+  };
+
   const openModal = useEffectEvent(() => {
     pendingRef.current = false;
     setSaving(false);
@@ -195,6 +222,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
     setTestResult({});
     setSettings(initialSettings);
     setDesktopStatus(null);
+    setDesktopSetupResult(null);
+    setSettingUpDesktop(false);
     setConnectingDesktop(false);
     void loadSettings();
     void scanLocalModels();
@@ -339,7 +368,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
 
   if (!isOpen) return null;
 
-  const busy = loadingSettings || saving || Boolean(testingProvider) || connectingDesktop;
+  const busy = loadingSettings || saving || Boolean(testingProvider) || connectingDesktop || settingUpDesktop;
   const muted = isDark ? 'text-gray-400' : 'text-slate-600';
   const border = isDark ? 'border-white/10' : 'border-slate-200';
   const input = `w-full min-w-0 rounded-xl border px-3 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 ${isDark ? 'bg-[#121316] border-white/15 text-white' : 'bg-white border-slate-300 text-slate-900'}`;
@@ -380,8 +409,9 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved, isDark
             {providers.filter(provider => provider.tab === activeTab).map(provider => {
               if (provider.id === 'opencode_desktop') return <OpenCodeDesktopSettings key={provider.id}
                 settings={settings} onChange={changeSetting} onConnect={connectDesktop}
+                onSetup={setupDesktop} setupResult={desktopSetupResult}
                 onTest={() => handleTestConnection(provider)} status={desktopStatus} busy={busy}
-                connecting={connectingDesktop} testing={testingProvider === provider.id} result={testResult[provider.id]} isDark={isDark} />;
+                connecting={connectingDesktop} settingUp={settingUpDesktop} testing={testingProvider === provider.id} result={testResult[provider.id]} isDark={isDark} />;
               const detected = localStatus?.[provider.scan];
               const scannedModels = Array.isArray(detected?.models)
                 ? detected.models.map(model => typeof model === 'string' ? model : model?.name || model?.id).filter(Boolean) : [];

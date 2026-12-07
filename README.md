@@ -32,14 +32,15 @@ manage.bat autostart off
 Chọn **OpenCode App** để NotebookLM dùng model và tài khoản đã cấu hình trong **OpenCode Desktop**. Bạn gắn API key ở OpenCode App; phần kết nối Desktop của NotebookLM dùng API server của app và không chạy lệnh CLI để hỏi model.
 
 1. Mở OpenCode Desktop trên **cùng máy và tài khoản hệ điều hành** đang chạy NotebookLM. Thêm nhà cung cấp, API key và model trong app trước.
-2. Mở **Cài đặt AI → OpenCode App → Kết nối app & tải model** trong NotebookLM.
-3. Chọn một model từ danh sách, hoặc để **Theo model mặc định của OpenCode App**. Lựa chọn này theo model mặc định của server, không theo lựa chọn tạm trong từng cuộc trò chuyện của app.
-4. Bấm **Kiểm tra model qua app**, chọn **Nhà cung cấp mặc định → OpenCode App**, rồi **Lưu Cài Đặt**.
-5. Tạo sổ tay mới và chọn **OpenCode App**. Trong sổ tay cũ, mở **Quản lý & Tải Mô hình AI → OpenCode App**, rồi bấm **Chọn dùng** ở model mong muốn.
+2. Mở **Cài đặt AI → OpenCode App → Thiết lập cầu nối trên máy này**. Làm bước này một lần trên từng máy/tài khoản Windows hoặc macOS.
+3. Thoát hẳn rồi mở lại OpenCode Desktop để app nạp plugin cầu nối. Mở một workspace/dự án bất kỳ trong Desktop để server khởi động.
+4. Bấm **Kết nối app & tải model**. Chọn model từ danh sách hoặc để **Theo model mặc định của OpenCode App**. Mặc định này lấy từ cấu hình server, không theo lựa chọn tạm trong từng cuộc trò chuyện.
+5. Bấm **Kiểm tra model qua app**, chọn **Nhà cung cấp mặc định → OpenCode App**, rồi **Lưu Cài Đặt**.
+6. Tạo sổ tay mới và chọn **OpenCode App**. Trong sổ tay cũ, mở **Quản lý & Tải Mô hình AI → OpenCode App**, rồi bấm **Chọn dùng** ở model mong muốn.
 
-Giữ OpenCode App mở khi dùng model. Kết nối này cần **Desktop chạy server v2 có API `/api/experimental/generate/text`**. Các bản Desktop dùng server v1 chưa được hỗ trợ bởi adapter này; tên/phiên bản Desktop có thể khác phiên bản server. Nếu giao diện báo thiếu API hoặc chưa tìm thấy kết nối, cập nhật Desktop sang bản dùng server v2 rồi kết nối lại.
+Giữ OpenCode App mở khi dùng model. Adapter hỗ trợ Desktop server v1 và v2. Với server v1 (bao gồm Desktop 1.19.5), plugin tạo đăng ký local trong `~/.local/state/opencode/notebooklm-desktop.json`; server v2 sử dụng đăng ký `service.json` của OpenCode. Plugin không đọc hoặc xuất API key nhà cung cấp. Khi dùng server v1, mỗi câu hỏi chạy trong phiên OpenCode tạm riêng, mọi tool bị tắt, rồi phiên đó được xóa.
 
-Mặc định, NotebookLM đọc đăng ký kết nối `service.json` theo giao thức discovery của OpenCode rồi kiểm tra PID/phiên bản server. Địa chỉ và mật khẩu có thể thay đổi sau khi app mở lại; chế độ tự tìm nhận đăng ký mới. Nếu bản app cung cấp địa chỉ server và mật khẩu hoặc link ghép nối local, mở **Kết nối thủ công** và nhập thông tin đó, rồi bấm **Kết nối app**. Đây là thông tin xác thực server của app, không phải API key của nhà cung cấp.
+NotebookLM đọc đăng ký local mỗi lần dùng nên địa chỉ và mật khẩu server được làm mới sau khi Desktop khởi động lại. Mỗi máy cần có OpenCode Desktop riêng, cấu hình tài khoản/key trên máy đó và thiết lập cầu nối một lần; NotebookLM và OpenCode phải chạy dưới cùng tài khoản hệ điều hành. Các cài đặt và sổ tay của hai bản NotebookLM cũng độc lập. Nếu bản app cung cấp địa chỉ server và mật khẩu hoặc link ghép nối local, mở **Kết nối thủ công** và nhập thông tin đó. Đây là mật khẩu kết nối app, không phải API key của nhà cung cấp.
 
 Cấu hình tùy chọn trong `.env`:
 
